@@ -32,17 +32,17 @@ COPY libmsg/ /build/libmsg/
 COPY dnfs2/ /build/dnfs2/
 
 # 编译 libmsg（无外部链接依赖）
-RUN cd /build/libmsg && make clean && make
+RUN cd /build/libmsg && rm -rf build && make
 
 # 编译 libhttp（覆盖 Makefile 中 /opt/homebrew 路径，使用系统路径）
-RUN cd /build/libhttp && make clean && make \
+RUN cd /build/libhttp && rm -rf build && make \
     CPP="g++" \
     INCS="-I inc" \
     SERVER_LIBS="-lssl -lcrypto -lpthread" \
     CLIENT_LIBS="-lssl -lcrypto -lcurl -lpthread"
 
 # 编译 dnfs2（链接本地构建的 libhttp/libmsg + 系统 boost/openssl/curl）
-RUN cd /build/dnfs2 && make clean && make \
+RUN cd /build/dnfs2 && rm -rf build && make \
     CPP="g++" \
     INCS="-I ../libhttp/inc -I ../libmsg/inc" \
     LIBS="-L ../libhttp/build -L ../libmsg/build -lus_http -lus_httpclient -lus_msg -lboost_json -lssl -lcrypto -lcurl -lpthread" \
@@ -63,7 +63,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd -m -u 1000 appuser
+    && useradd -m -u 1001 appuser
 
 WORKDIR /app
 
