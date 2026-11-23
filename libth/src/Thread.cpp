@@ -1,6 +1,13 @@
 #include "us/Thread.hpp"
 namespace qing{
 
+	Thread::~Thread() {
+		if (th && th->joinable()) {
+			shut();
+			th->join();
+		}
+	}
+
 	//Thread::Thread(f_t stop_callback, f_t wake_callback, f_t loop_callback, f_t clear_callback)
         //{
 	//	StopEvent = std::make_unique<f_t>(stop_callback);
@@ -93,7 +100,7 @@ namespace qing{
 
 	void Thread::WaitClose() {
 		shut();
-		if (th->joinable())
+		if (th && th->joinable())
 			th->join();
 	}
 

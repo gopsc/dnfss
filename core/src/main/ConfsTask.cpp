@@ -408,7 +408,8 @@ void ConfsTask::start() {
 
 void ConfsTask::stop() {
     if (this->server) this->server->stop();
-    if (this->isRunning())
+    /* 无条件 join：工作线程可能已自行置 STOP，跳过 join 会触发 std::terminate */
+    if (this->th)
         th->WaitClose();
 }
 

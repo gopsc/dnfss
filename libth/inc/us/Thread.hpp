@@ -44,9 +44,10 @@ public:
 	/*
 	 * 虚析构函数
 	 *
-	 * FIXME: 具体有什么用，忘了
+	 * 析构时若线程仍 joinable 则 shut + join，
+	 * 防止 std::thread 析构 joinable 线程触发 std::terminate
 	 */
-	virtual ~Thread() {}
+	virtual ~Thread();
 
 
 	/* 设置停止回调函数 */

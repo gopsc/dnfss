@@ -96,6 +96,9 @@ void HttpServer::start() {
 }
 
 void HttpServer::stop() {
+    /* 与析构并发时，必须等先入者完成 join+clear 再返回，
+     * 否则析构会销毁仍 joinable 的 worker_threads_ */
+    std::lock_guard<std::mutex> stop_lk(stop_mtx_);
     if (!running_) return;
     running_ = false;
 

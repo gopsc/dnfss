@@ -35,9 +35,12 @@ namespace qing {
 		}
 	}
 
-	void HttpTask::stop() { 
-		this->server->stop();
-		if (this->isRunning())
+	void HttpTask::stop() {
+		if (this->server)
+			this->server->stop();
+		/* 无条件 join：工作线程可能已自行置 STOP（isRunning 为 false），
+		 * 跳过 join 会导致 joinable 线程被析构触发 std::terminate */
+		if (this->th)
 			th->WaitClose();
 	}
 
