@@ -39,6 +39,33 @@
 		};
 	}
 
+	/* 与服务端 PasswordValidator 同规则：8~128 位，且大写/小写/数字/特殊字符至少含 3 类。
+	 * 注册/重置密码用此函数，避免提交后才被服务端拒绝；登录仍用 password()（兼容旧弱密码） */
+	function passwordPolicy(value) {
+		if (!value) {
+			return { valid: false, message: '密码不可为空！', className: 'tip-red' };
+		}
+		if (value.length < 8) {
+			return { valid: false, message: '密码至少8位字符！', className: 'tip-red' };
+		}
+		if (value.length > 128) {
+			return { valid: false, message: '密码不得超过128位字符！', className: 'tip-red' };
+		}
+		const missing = [];
+		if (!/[A-Z]/.test(value)) missing.push('大写字母');
+		if (!/[a-z]/.test(value)) missing.push('小写字母');
+		if (!/[0-9]/.test(value)) missing.push('数字');
+		if (!/[^A-Za-z0-9]/.test(value)) missing.push('特殊字符');
+		if (missing.length > 1) {
+			return {
+				valid: false,
+				message: '大写/小写/数字/特殊字符需至少含3类，还缺：' + missing.join('、'),
+				className: 'tip-yellow'
+			};
+		}
+		return { valid: true, value, message: '密码格式正确', className: 'tip-green' };
+	}
+
 	function email(value) {
 		const normalizedValue = value.trim();
 		const emailPattern = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -66,7 +93,7 @@
 		return true;
 	}
 
-	window.FormValidators = { username, password, email };
+	window.FormValidators = { username, password, email, passwordPolicy };
 }());
 
 /* WAF 拦截识别：waf 命中规则时返回 403 + 纯文本 "blocked by WAF"

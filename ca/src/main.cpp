@@ -225,6 +225,17 @@ public:
         return info.count <= max_attempts;
     }
 
+    /* 限流命中后距离窗口重置的剩余秒数（用于 Retry-After） */
+    int retry_after(const std::string& ip, int window_seconds) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto it = attempts.find(ip);
+        if (it == attempts.end()) return 1;
+        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - it->second.first_attempt).count();
+        int remain = window_seconds - static_cast<int>(elapsed);
+        return remain > 0 ? remain : 1;
+    }
+
 private:
     std::unordered_map<std::string, AttemptInfo> attempts;
     std::mutex mtx;
@@ -1935,14 +1946,10 @@ http::response<http::string_body> handleRegister(
 	http::response<http::string_body> res;
 	res.version(req.version());
 
-	// IP rate limit check
 	std::string client_ip = "direct";
 	auto it_host = req.base().find("X-Forwarded-For");
 	if (it_host != req.base().end())
 		client_ip = std::string(it_host->value());
-	if (!_REGISTER_RATE.check_and_record(client_ip, 3, 600))
-		THROW_EX_CUSTOM(HttpException, 3001, "Too many registration attempts. Please try again later.",
-			429, "/register");
 
 	// parse the req body
 	json::value jv;
@@ -1982,6 +1989,24 @@ http::response<http::string_body> handleRegister(
 		std::string ca = std::string(captcha_ans_it->value().as_string());
 		if (!verify_captcha_remote(ct, ca))
 			THROW_EX_CUSTOM(HttpException, 2201, "Invalid CAPTCHA", 400, "/register");
+	}
+
+	// 限流只计通过本地校验（密码/邮箱格式/图形验证码）的请求：弱密码、验证码输错等
+	// 诚实失误不消耗额度；邮箱验证码爆破与写库尝试仍受限（5 次/10 分钟/IP）
+	if (!_REGISTER_RATE.check_and_record(client_ip, 5, 600)) {
+		int wait = _REGISTER_RATE.retry_after(client_ip, 600);
+		logs().warning("ca", "注册限流命中", std::nullopt,
+			json::serialize(json::value{{"ip", client_ip}, {"retry_after", wait}}));
+		res.result(http::status::too_many_requests);
+		res.set(http::field::content_type, "application/json");
+		res.set("Retry-After", std::to_string(wait));
+		res.body() = json::serialize(json::value{
+			{"success", false},
+			{"message", "Too many registration attempts. Please try again later."},
+			{"retry_after", wait}
+		});
+		res.prepare_payload();
+		return res;
 	}
 
 	// 邮箱验证码校验（smtp 服务，一次性消费；须放在所有本地校验通过之后、写库之前）

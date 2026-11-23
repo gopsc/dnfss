@@ -27,7 +27,7 @@
 						<span id="codeTip"></span>
 					</div>
 					<label>新密码：</label>
-					<input type="password" id="regpsw" placeholder="至少6位，需含大小写/数字/特殊字符中至少3类">
+					<input type="password" id="regpsw" placeholder="至少8位，需含大小写/数字/特殊字符中至少3类">
 					<label>确认密码：</label>
 					<input type="password" id="repwd" placeholder="请再次输入新密码">
 					<span id="pwdTip"></span>
@@ -42,7 +42,7 @@
 		<footer class="footer">
 			<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2024107064号-2</a>
 		</footer>
-		<script src="js/validation.js"></script>
+		<script src="js/validation.js?v=2"></script>
 		<script>
 const form = document.getElementById('form');
 const emailInput = document.getElementById('regemail');
@@ -144,7 +144,7 @@ function checkEmail() {
 }
 
 function checkPassword() {
-	const result = FormValidators.password(passwordInput.value, 6);
+	const result = FormValidators.passwordPolicy(passwordInput.value);
 	pwdTip.innerHTML = '';
 	pwdTip.classList.remove('tip-red', 'tip-yellow', 'tip-green');
 
