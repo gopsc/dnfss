@@ -1,29 +1,34 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+    <title>进程管理</title>
     <link rel="icon" href="data:;base64,=">
+    <link rel="stylesheet" href="../../css/theme.css">
     <link rel="stylesheet" href="process.css">
 </head>
 
 <body>
     <!-- stop, new flush -->
-    <button class="newBtn" onclick="newBtn()">新建</button>
-    <button class="flushBtn" onclick="flushBtn()">刷新</button>
-    <table border="1">
-        <thead>
-            <tr>
-                <th class="title">PID</th>
-                <th class="title">状态</th>
-                <th class="title">命令</th>
-                <th class="title">操作</th>
-            </tr>
-        </thead>
-        <tbody id="tBody"></tbody>
-    </table>
+    <div class="toolbar">
+        <button class="newBtn" onclick="newBtn()">新建</button>
+        <button class="flushBtn" onclick="flushBtn()">刷新</button>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th class="title">PID</th>
+                    <th class="title">状态</th>
+                    <th class="title">命令</th>
+                    <th class="title">操作</th>
+                </tr>
+            </thead>
+            <tbody id="tBody"></tbody>
+        </table>
+    </div>
     <div id="inProgressText"></div>
 
     <div class="modal-con" id="modal-con">

@@ -1,54 +1,91 @@
-:root {
-    --listMargin: 15%;
-}
+/* mgmt 主框架布局：桌面左侧功能栏 + iframe，窄屏切换为顶部标签栏 */
 
-* {
-    margin: 0px;
-    padding: 0px;
+html, body { height: 100%; }
+body {
+    height: 100dvh;
+    padding: 0;
+    align-items: stretch;
+    overflow: hidden;
 }
 
 .top-con {
-    display: flex;   
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+    padding: 10px 14px;
+    background: var(--card);
+    border-bottom: 1px solid var(--border-light);
+    font-size: 0.9rem;
 }
-
-.top-con >*{
-    margin-left: 25px;
-    font-size: 20px;
+.top-con .button-con { margin-left: auto; }
+.top-con button {
+    padding: 8px 16px;
+    min-height: 36px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--error);
+    background: var(--error-bg);
+    border: 1px solid var(--error);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
 }
-
-.top-con div button {
-    font-size: 16px;
-}
+.top-con button:active { transform: scale(0.96); }
 
 .main {
-    width: 100%;
-    height: 600px;
+    flex: 1;
     display: flex;
+    min-height: 0;
 }
 
 .feature-list {
     width: 150px;
-    height: 100%;
-    background-color: #FFFFCC;
-    padding: 0px 10px 0px 10px;
-    overflow-y: scroll;
-}
-
-.feature-list .item {
-    width: 100%;
-    height: 50px;
+    flex: none;
     display: flex;
-    justify-content: center;
-    align-items: center;
-    background-color: #0066cc;
-    color: #fff;
-    font-size: 18px;
-    font-weight: bold;
-    margin-top: var(--listMargin);
-    cursor: pointer;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 10px;
+    background: var(--card);
+    border-right: 1px solid var(--border-light);
+    overflow-y: auto;
 }
+.feature-list .item {
+    padding: 13px 10px;
+    text-align: center;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--fg);
+    background: var(--accent-soft);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    user-select: none;
+}
+.feature-list .item:hover { background: var(--accent-glow); }
+.feature-list .item.active { background: var(--accent); color: #fff; }
 
-.pages {
+.pages { flex: 1; min-width: 0; }
+.pages iframe {
+    display: block;
     width: 100%;
     height: 100%;
+    border: 0;
+}
+
+@media (max-width: 640px) {
+    .top-con { font-size: 0.8rem; padding: 8px 10px; }
+    .main { flex-direction: column; }
+    .feature-list {
+        width: 100%;
+        flex-direction: row;
+        padding: 8px 10px;
+        border-right: 0;
+        border-bottom: 1px solid var(--border-light);
+        overflow-x: auto;
+        overflow-y: hidden;
+    }
+    .feature-list .item {
+        flex: 1;
+        padding: 10px 14px;
+        white-space: nowrap;
+    }
 }
