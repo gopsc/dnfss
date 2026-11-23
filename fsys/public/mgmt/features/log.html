@@ -1,13 +1,199 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>日志</title>
     <link rel="icon" href="data:;base64,=">
     <link rel="stylesheet" href="../../css/theme.css">
+    <link rel="stylesheet" href="log.css">
 </head>
+
 <body>
-    log
+    <div class="filter-bar">
+        <select id="f-service" aria-label="服务">
+            <option value="">全部服务</option>
+            <option>ca</option>
+            <option>captcha2</option>
+            <option>confs</option>
+            <option>db2</option>
+            <option>dnfs2</option>
+            <option>fsys</option>
+            <option>gateway</option>
+            <option>smtp</option>
+            <option>waf</option>
+        </select>
+        <select id="f-level" aria-label="级别">
+            <option value="">全部级别</option>
+            <option>INFO</option>
+            <option>WARNING</option>
+            <option>ERROR</option>
+        </select>
+        <input id="f-keyword" type="text" placeholder="关键词..." maxlength="128" autocomplete="off">
+        <button id="f-query" class="queryBtn">查询</button>
+    </div>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>时间</th>
+                    <th>服务</th>
+                    <th>级别</th>
+                    <th>消息</th>
+                </tr>
+            </thead>
+            <tbody id="tBody"></tbody>
+        </table>
+    </div>
+    <div id="statusText"></div>
+
+    <div class="pager">
+        <button id="prevBtn" class="pageBtn">上一页</button>
+        <span id="pageInfo">第 1 页</span>
+        <button id="nextBtn" class="pageBtn">下一页</button>
+    </div>
+
+    <script>
+        // core 日志查询接口经 gateway 代理（Target-Url 指向 core:5200）
+        const CORE_TARGET = "http://127.0.0.1:5200";
+        const PAGE_SIZE = 20;
+        let current_page = 1;
+        let has_next = false;
+        let loading = false;
+
+        function handleUnauthorized(res) {
+            if (res.status === 401) {
+                alert("未授权或管理员 Token 已失效，请重新登录");
+                setTimeout(() => { window.location.href = "../index.html"; }, 800);
+                return true;
+            }
+            return false;
+        }
+
+        async function loadLogs(page) {
+            if (loading) return;
+            loading = true;
+            const status = document.getElementById("statusText");
+            status.innerText = "加载中...";
+            try {
+                const body = { page: page, page_size: PAGE_SIZE };
+                const service = document.getElementById("f-service").value;
+                const level = document.getElementById("f-level").value;
+                const keyword = document.getElementById("f-keyword").value.trim();
+                if (service) body.service = service;
+                if (level) body.level = level;
+                if (keyword) body.keyword = keyword;
+
+                const res = await fetch('/logs', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Target-Url': CORE_TARGET
+                    },
+                    body: JSON.stringify(body)
+                });
+                if (handleUnauthorized(res)) return;
+                const result = await res.json();
+                if (!res.ok || !result.success) {
+                    throw new Error(result.message || '查询失败 (HTTP ' + res.status + ')');
+                }
+                current_page = result.data.page;
+                has_next = result.data.has_next;
+                renderLogs(result.data.items || []);
+                status.innerText = "";
+            } catch (err) {
+                status.innerText = err.message || '加载日志失败';
+            } finally {
+                loading = false;
+                updatePager();
+            }
+        }
+
+        /* 全部走 textContent 渲染：日志 message 可能含用户输入，防 XSS */
+        function renderLogs(items) {
+            const tbody = document.getElementById("tBody");
+            tbody.innerHTML = "";
+            if (items.length === 0) {
+                const tr = document.createElement("tr");
+                const td = document.createElement("td");
+                td.colSpan = 4;
+                td.className = "empty-cell";
+                td.innerText = "暂无日志";
+                tr.appendChild(td);
+                tbody.appendChild(tr);
+                return;
+            }
+            for (const item of items) {
+                const tr = document.createElement("tr");
+                tr.className = "log-row";
+
+                const tdTs = document.createElement("td");
+                tdTs.className = "ts-cell";
+                const d = new Date(item.ts);
+                tdTs.innerText = isNaN(d.getTime()) ? (item.ts || "-")
+                    : d.toLocaleString('zh-CN', { hour12: false });
+
+                const tdSvc = document.createElement("td");
+                tdSvc.innerText = item.service || "-";
+
+                const tdLevel = document.createElement("td");
+                const badge = document.createElement("span");
+                badge.className = "level-badge level-" + (item.level || "INFO");
+                badge.innerText = item.level || "-";
+                tdLevel.appendChild(badge);
+
+                const tdMsg = document.createElement("td");
+                tdMsg.className = "msg-cell";
+                tdMsg.innerText = item.message || "";
+
+                tr.append(tdTs, tdSvc, tdLevel, tdMsg);
+                tr.addEventListener("click", () => toggleDetail(tr, item));
+                tbody.appendChild(tr);
+            }
+        }
+
+        /* 点击行展开详情：完整消息 + trace_id + extra */
+        function toggleDetail(tr, item) {
+            const next = tr.nextSibling;
+            if (next && next.classList && next.classList.contains("detail-row")) {
+                next.remove();
+                return;
+            }
+            const detail = document.createElement("tr");
+            detail.className = "detail-row";
+            const td = document.createElement("td");
+            td.colSpan = 4;
+            const pre = document.createElement("pre");
+            let text = item.message || "";
+            if (item.trace_id) text += "\ntrace_id: " + item.trace_id;
+            if (item.extra) text += "\nextra: " + item.extra;
+            pre.innerText = text;
+            td.appendChild(pre);
+            detail.appendChild(td);
+            tr.after(detail);
+        }
+
+        function updatePager() {
+            document.getElementById("pageInfo").innerText = "第 " + current_page + " 页";
+            document.getElementById("prevBtn").disabled = current_page <= 1;
+            document.getElementById("nextBtn").disabled = !has_next;
+        }
+
+        document.getElementById("f-query").addEventListener("click", () => loadLogs(1));
+        document.getElementById("f-keyword").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") loadLogs(1);
+        });
+        document.getElementById("prevBtn").addEventListener("click", () => {
+            if (current_page > 1) loadLogs(current_page - 1);
+        });
+        document.getElementById("nextBtn").addEventListener("click", () => {
+            if (has_next) loadLogs(current_page + 1);
+        });
+
+        window.onload = () => loadLogs(1);
+    </script>
 </body>
+
 </html>

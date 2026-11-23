@@ -95,6 +95,10 @@ namespace process_http_server {
 		const http::request<http::string_body>& req,
 		const std::unordered_map<std::string, std::string>& params);
 
+	http::response<http::string_body> handleLogs(
+		const http::request<http::string_body>& req,
+		const std::unordered_map<std::string, std::string>& params);
+
 	/** 内部实现函数 */
 	std::string listProcesses(const std::string& target);
 	std::string execCommand(const std::string& command, const std::string& target);
