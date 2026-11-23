@@ -178,6 +178,8 @@ async function deleteNode(id) {
 		stack.pop();
 		stack_operate.pop();
 		stack_addable.pop();
+		/* 当前节点已删除：把当前历史条目改写为父层快照，返回手势不会回到已删节点 */
+		history.replaceState(navState(), '', navUrl());
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
 		getNode(cur, 1).then(function(r) { load_notes(r); loadMap(r); })
 
@@ -805,6 +807,37 @@ const stack_operate = [];
  * （管理员/拥有者/everyone_editable，与后端 add_note 鉴权口径一致）；
  * 根层（stack 空）仅管理员可添加，由 currentAddAllowed 按 current_user 判定 */
 const stack_addable = [];
+
+/* ===== 浏览器历史集成：移动端滑动返回 / 浏览器后退 = 返回上一层节点 =====
+ * 进入节点时 pushState 三个栈的快照，popstate 恢复快照并重载目标层；
+ * "返回上一层"按钮改走 history.back()，与手势同一条路径，避免栈与历史脱节。
+ * 快照含权限栈，前进/后退都能完整恢复当时的操作权限 */
+function navState() {
+	return { dnfsPath: stack.slice(), dnfsOp: stack_operate.slice(), dnfsAdd: stack_addable.slice() };
+}
+/* 去掉层内锚点 hash，避免切换层级后残留旧锚点 */
+function navUrl() { return location.pathname + location.search; }
+function samePath(a, b) { return a.length === b.length && a.every(function (v, i) { return v === b[i]; }); }
+function restoreNav(st) {
+	stack.length = 0; stack.push.apply(stack, st.dnfsPath);
+	stack_operate.length = 0; stack_operate.push.apply(stack_operate, st.dnfsOp);
+	stack_addable.length = 0; stack_addable.push.apply(stack_addable, st.dnfsAdd);
+}
+window.addEventListener('popstate', function (e) {
+	var st = e.state;
+	/* 非节点快照条目（层内锚点跳转等）交给浏览器默认行为 */
+	if (!st || !Array.isArray(st.dnfsPath)) return;
+	if (samePath(st.dnfsPath, stack)) return;
+	if (!confirmLeaveIfDirty()) {
+		/* 用户不放弃输入：重推当前快照留在本层（历史多一条同层条目，下次返回先经过它） */
+		history.pushState(navState(), '', navUrl());
+		return;
+	}
+	restoreNav(st);
+	var id = stack.length ? stack[stack.length - 1] : 0;
+	getNode(id, 1).then(function (r) { load_notes(r); loadMap(r); });
+});
+
 var article_title = document.getElementById('article-title');
 var article_content = document.getElementById('article-content');
 var input_note_title = document.getElementById('input-note-title');
@@ -1312,6 +1345,7 @@ function renderCards(list) {
 			stack.push(id)
 			stack_operate.push(item.can_operate === true)
 			stack_addable.push(canAddUnder(item))
+			history.pushState(navState(), '', navUrl());
 			getNode(id, 1).then(function(r) { load_notes(r); loadMap(r); })
 		});
 		ttl.appendChild(ttl1);
@@ -1479,12 +1513,8 @@ function loadMap(children_json) {
         back.textContent = "← 返回上一层";
         back.addEventListener("click", () => {
             if (!confirmLeaveIfDirty()) return;	/* 未放弃输入则不返回，stack 保持原样 */
-            stack.pop();
-            stack_operate.pop();
-            stack_addable.pop();
-            /* 栈空（回到根）时取 0：原判断 stack.length >= 0 恒真，空栈取 stack[-1] 得 undefined */
-            var id = (stack.length > 0) ? stack[stack.length - 1] : 0;
-            getNode(id, 1).then(function(r) { load_notes(r); loadMap(r); });
+            /* 弹栈与重载统一由 popstate 处理，保证按钮返回与滑动返回历史同步 */
+            history.back();
         });
         minimap.appendChild(back);
     }
@@ -1622,6 +1652,8 @@ function renderUserPanel() {
 	userpanel.appendChild(logout_tag);
 }
 
+/* 根层作为历史基准条目：滑动返回到根后再返回才离开站点 */
+history.replaceState(navState(), '', navUrl());
 getNode(0, 1).then(function(r) { load_notes(r); loadMap(r); })
 loadUserPanel();
 
