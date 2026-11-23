@@ -1366,6 +1366,7 @@ http::response<http::string_body> handleLogin(
 	if (!verify_captcha_remote(ct, ca)) THROW_EX_CUSTOM(HttpException, 2201, "Invalid CAPTCHA", 400, "/login");
 
 	std::string stored_hash = "";
+	bool account_active = true;
 	{
 		// Fetch stored hash - support both PBKDF2 and legacy SHA256
 		//std::string sql = "SELECT password_hash FROM Users WHERE email=?;";
@@ -1395,6 +1396,13 @@ http::response<http::string_body> handleLogin(
 		if (!obj_rd.empty()) {
 			auto obj_ru = obj_rd.at(0).as_object();
 			stored_hash = obj_ru.at("password_hash").as_string();
+			auto it_a = obj_ru.find("is_active");
+			if (it_a != obj_ru.end()) {
+				if (it_a->value().is_int64())
+					account_active = it_a->value().as_int64() != 0;
+				else if (it_a->value().is_bool())
+					account_active = it_a->value().as_bool();
+			}
 		}
 	}
 
@@ -1430,6 +1438,9 @@ http::response<http::string_body> handleLogin(
 	}
 
 	if (!auth_ok) THROW_EX_CUSTOM(HttpException, 2101, "Invalid Username or Password", 401, "/login");
+
+	/* 停用账号拒绝登录（密码验证通过后才检查，避免泄露账号存在性） */
+	if (!account_active) THROW_EX_CUSTOM(HttpException, 2103, "Account has been disabled", 403, "/login");
 
 	// Update last_login
 	//std::string sql_update = "UPDATE Users SET last_login=datetime('now','localtime') WHERE email=?;";
@@ -1747,6 +1758,35 @@ http::response<http::string_body> handleRefreshToken(
 	if (token_revoked)
 		THROW_EX_CUSTOM(HttpException, 4003, "Token has been revoked. Please re-login.",
 			401, "/refresh_token");
+
+	/* 停用账号禁止刷新，否则封禁后仍可持续续期（db 异常时 fail-closed） */
+	{
+		json::value jv_q = {
+			{"action", "select"},
+			{"table", "Users"},
+			{"columns", json::array{"is_active"}},
+			{"where", json::object{{"username", username}}}
+		};
+		auto jv_r = DbC::call_msg(jv_q);
+		auto& obj_r = jv_r.as_object();
+		if (!obj_r["success"].as_bool())
+			THROW_EX_CUSTOM(HttpException, 4008, "Refresh failed, please try again later",
+				500, "/refresh_token");
+		auto& rows = obj_r.at("data").as_array();
+		if (rows.empty())
+			THROW_EX_CUSTOM(HttpException, 4003, "Account no longer exists. Please re-login.",
+				401, "/refresh_token");
+		auto& row = rows[0].as_object();
+		auto it_a = row.find("is_active");
+		bool active = true;
+		if (it_a != row.end()) {
+			if (it_a->value().is_int64()) active = it_a->value().as_int64() != 0;
+			else if (it_a->value().is_bool()) active = it_a->value().as_bool();
+		}
+		if (!active)
+			THROW_EX_CUSTOM(HttpException, 4007, "Account has been disabled",
+				403, "/refresh_token");
+	}
 
 	/* 刷新次数检查 */
 	if (refresh_count >= max_refresh)
