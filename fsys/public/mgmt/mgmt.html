@@ -24,13 +24,12 @@
                     document.getElementById("current-role").innerText = data.is_admin ? "当前角色: 管理员" : "当前角色: 普通用户";
                     if (!data.is_admin) {
                         alert("需要管理员权限才能访问此页面");
+                        window.location = "/dnfs.html";
                     }
                 } else {
                     document.getElementById("current-user").innerText = "当前用户: 未登录";
                     document.getElementById("current-role").innerText = "当前角色: 未知";
-                    setTimeout(() => {
-                        window.location = "index.html";
-                    }, 1000);
+                    window.location = "/login.html?redirect=" + encodeURIComponent("/mgmt/mgmt.html");
                 }
             } catch (err) {
                 console.error('获取用户信息失败:', err);
@@ -106,12 +105,13 @@
             page.setAttribute("src", url)
         }
 
-        function logout() {
+        async function logout() {
             if (!confirm("确认退出?")) {
                 return
             }
-            document.cookie = "token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;";
-            window.location = "index.html"
+            // q4_token 为 HttpOnly Cookie，须经 ca /logout 服务端吊销并清除
+            try { await fetch('/logout', { method: 'POST' }); } catch (e) {}
+            window.location = "/login.html?redirect=" + encodeURIComponent("/mgmt/mgmt.html")
         }
     </script>
 </body>
