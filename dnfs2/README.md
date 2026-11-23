@@ -24,12 +24,27 @@ dnfs2 :8006 ──pymsg──► db2 :8005 (execute 路由) ──► SQLite
 
 | 路由 | 鉴权 | 说明 |
 |------|------|------|
-| POST /get_notes | 否（可选 Token，用于可见性过滤与 can_operate） | 返回子节点数组（过滤当前用户不可见的私有节点） |
+| POST /get_notes | 否（可选 Token，用于可见性过滤与 can_operate） | 返回子节点数组（过滤当前用户不可见的私有节点）；携带 `page`/`page_size` 时返回分页对象（见下） |
 | POST /add_note | 是 | 校验 Token → 添加权限 → AI 审核 → 插入 |
 | POST /delete_note | 是 | 校验 Token → 检查子节点 → 所有权 → 删除 |
 | POST /update_note | 是 | 校验 Token → 所有权 → 移动权限（pid 变更时） → AI 审核 → 更新 |
 
 请求/响应 JSON 格式兼容 Python dnfs，新增可选字段 `is_public` / `everyone_editable`（见下）。
+
+## get_notes 分页
+
+请求可选参数（任一携带即进入分页模式）：
+
+- `page`：页码，整数 ≥1，缺省 1；超出总页数时**服务端钳制到末页**（前端以此实现"新增后直达末页"）。
+- `page_size`：每页条数，整数 1–100，缺省 10。
+
+分页模式响应为对象：`{"items":[...], "total":N, "page":p, "page_size":s, "total_pages":t}`；
+不携带分页参数时保持旧版裸数组响应（祖先主题继承 `noread` 查询、旧客户端不受影响）。
+
+实现为两段查询（db2 where 不支持 OR，无法把"公开 OR 自己的私有"下推 SQL）：
+先按 pid 取轻量元数据列（id/owner/is_public）做可见性过滤得到精确 total 与
+按 id 升序的页内 id 切片，再用 `id IN (...)` 取整行。私有节点不占页内名额。
+参数非法（非整数 / page<1 / page_size 越界）返回 400。
 
 ## 节点权限（patch_003/004 起）
 

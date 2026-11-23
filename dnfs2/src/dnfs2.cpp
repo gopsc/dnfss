@@ -1,7 +1,9 @@
 /** dnfs2 — C++20 树状网络文件系统（对齐 Python dnfs 模块）
  *
  * 基于 libhttp + libmsg + boost::json 实现，接口与 Python dnfs 完全兼容：
- *   POST /get_notes    获取子节点列表（私有节点仅拥有者/管理员可见）
+ *   POST /get_notes    获取子节点列表（私有节点仅拥有者/管理员可见；
+ *                      可选 page/page_size 分页，返回 {items,total,page,
+ *                      page_size,total_pages}，缺省保持裸数组兼容）
  *   POST /add_note     添加节点（需 Token + AI 审核；根节点仅管理员，
  *                      非根需父节点可见且 管理员/拥有者/everyone_editable）
  *   POST /delete_note  删除节点（需 Token + 所有权）
@@ -996,6 +998,32 @@ private:
                 noread = it2->value().as_bool();
             }
 
+            // 分页参数（可选）：携带 page 或 page_size 即进入分页模式，
+            // 返回 {items,total,page,page_size,total_pages} 结构化对象；
+            // 均缺省时保持旧版裸数组响应（祖先继承查询 / 黑盒测试零改动）
+            bool paged = false;
+            int64_t page = 1, page_size = 10;
+            if (auto it = body.find("page"); it != body.end()) {
+                if (!it->value().is_int64()) {
+                    throw DnfsExp("非法参数: page 必须是整数", 400);
+                }
+                page = it->value().as_int64();
+                if (page < 1) {
+                    throw DnfsExp("非法参数: page 必须 >= 1", 400);
+                }
+                paged = true;
+            }
+            if (auto it = body.find("page_size"); it != body.end()) {
+                if (!it->value().is_int64()) {
+                    throw DnfsExp("非法参数: page_size 必须是整数", 400);
+                }
+                page_size = it->value().as_int64();
+                if (page_size < 1 || page_size > 100) {
+                    throw DnfsExp("非法参数: page_size 必须在 1-100 之间", 400);
+                }
+                paged = true;
+            }
+
             // 解析当前用户（可选）：用于私有节点可见性判定与 can_operate 标注
             std::optional<UserInfo> info = std::nullopt;
             std::string token = extract_token(req);
@@ -1023,54 +1051,127 @@ private:
                 }
             }
 
-            json::object payload;
-            payload["action"] = "select";
-            payload["table"]  = "Notes";
-            payload["where"]  = json::object{{"pid", pid}};
+            json::array result;
+            int64_t total = 0, total_pages = 1;
 
-            DbResult r = _call_db(payload);
-            if (!r.success) {
-                _log("ERROR", "dnfs2", "get_notes 查询失败: " + r.error);
-                json::object err;
-                err["error"] = "查询失败";
-                return make_json_obj(http::status::internal_server_error, err, req);
-            }
+            if (paged) {
+                // 分页模式两段查询：db2 where 不支持 OR，无法把
+                // 「公开 OR 本人私有」下推到 SQL，故先取轻量元数据列
+                // （id/owner/is_public，不含 content）在内存过滤可见性，
+                // 得到精确 total 与按 id 升序的可见 id 序列，切片后
+                // 再用 IN 查询取整行，保证私有节点不占用页内名额。
+                json::object meta_payload;
+                meta_payload["action"]   = "select";
+                meta_payload["table"]    = "Notes";
+                meta_payload["columns"]  = json::array{"id", "owner", "is_public"};
+                meta_payload["where"]    = json::object{{"pid", pid}};
+                meta_payload["order_by"] = json::array{json::object{{"column", "id"}}};
 
-            if (r.data.is_array()) {
+                DbResult mr = _call_db(meta_payload);
+                if (!mr.success || !mr.data.is_array()) {
+                    _log("ERROR", "dnfs2", "get_notes 分页元数据查询失败: " + mr.error);
+                    json::object err;
+                    err["error"] = "查询失败";
+                    return make_json_obj(http::status::internal_server_error, err, req);
+                }
+
+                std::vector<int64_t> visible_ids;
+                for (const auto& item : mr.data.as_array()) {
+                    if (item.is_object() && _can_view(item.as_object(), info)
+                        && item.as_object().contains("id")
+                        && item.as_object().at("id").is_int64()) {
+                        visible_ids.push_back(item.as_object().at("id").as_int64());
+                    }
+                }
+
+                total = static_cast<int64_t>(visible_ids.size());
+                total_pages = std::max<int64_t>(1, (total + page_size - 1) / page_size);
+                // 服务端钳制页码：删除末页末条后前端仍请求旧页码也能落到有效页
+                if (page > total_pages) page = total_pages;
+
+                size_t begin = static_cast<size_t>((page - 1) * page_size);
+                size_t end   = std::min(begin + static_cast<size_t>(page_size),
+                                        visible_ids.size());
+                if (begin < end) {
+                    json::array ids;
+                    for (size_t i = begin; i < end; ++i) ids.push_back(visible_ids[i]);
+
+                    json::object page_payload;
+                    page_payload["action"]   = "select";
+                    page_payload["table"]    = "Notes";
+                    page_payload["where"]    = json::object{{"id", json::object{{"in", ids}}}};
+                    page_payload["order_by"] = json::array{json::object{{"column", "id"}}};
+
+                    DbResult pr = _call_db(page_payload);
+                    if (!pr.success || !pr.data.is_array()) {
+                        _log("ERROR", "dnfs2", "get_notes 分页数据查询失败: " + pr.error);
+                        json::object err;
+                        err["error"] = "查询失败";
+                        return make_json_obj(http::status::internal_server_error, err, req);
+                    }
+                    result = pr.data.as_array();
+                }
+            } else {
+                json::object payload;
+                payload["action"] = "select";
+                payload["table"]  = "Notes";
+                payload["where"]  = json::object{{"pid", pid}};
+
+                DbResult r = _call_db(payload);
+                if (!r.success) {
+                    _log("ERROR", "dnfs2", "get_notes 查询失败: " + r.error);
+                    json::object err;
+                    err["error"] = "查询失败";
+                    return make_json_obj(http::status::internal_server_error, err, req);
+                }
+
                 // 过滤当前用户不可见的私有节点
-                json::array result;
-                for (const auto& item : r.data.as_array()) {
-                    if (item.is_object() && _can_view(item.as_object(), info)) {
-                        result.push_back(item);
-                    }
-                }
-                // 一次性统计各节点的子节点数（供前端"分享数"展示），避免逐节点查询
-                auto child_counts = _child_counts(result);
-                for (auto& item : result) {
-                    if (item.is_object()) {
-                        json::object& note = item.as_object();
-                        bool can_operate = false;
-                        if (info) {
-                            if (info->is_admin) {
-                                can_operate = true;
-                            } else if (note.contains("owner") && note.at("owner").is_string()) {
-                                can_operate = std::string(note.at("owner").as_string()) == info->user;
-                            }
+                if (r.data.is_array()) {
+                    for (const auto& item : r.data.as_array()) {
+                        if (item.is_object() && _can_view(item.as_object(), info)) {
+                            result.push_back(item);
                         }
-                        note["can_operate"] = can_operate;
-                        int64_t nid = (note.contains("id") && note.at("id").is_int64())
-                                      ? note.at("id").as_int64() : 0;
-                        auto cit = child_counts.find(nid);
-                        note["child_count"] = (cit != child_counts.end()) ? cit->second : 0;
                     }
                 }
-                _log("INFO", "dnfs2", "get_notes 查询 pid=" + std::to_string(pid)
-                     + " 返回 " + std::to_string(result.size()) + " 条");
-                return make_json(http::status::ok, json::serialize(result), req);
             }
 
-            json::array empty;
-            return make_json(http::status::ok, json::serialize(empty), req);
+            // 一次性统计各节点的子节点数（供前端"分享数"展示），避免逐节点查询
+            auto child_counts = _child_counts(result);
+            for (auto& item : result) {
+                if (item.is_object()) {
+                    json::object& note = item.as_object();
+                    bool can_operate = false;
+                    if (info) {
+                        if (info->is_admin) {
+                            can_operate = true;
+                        } else if (note.contains("owner") && note.at("owner").is_string()) {
+                            can_operate = std::string(note.at("owner").as_string()) == info->user;
+                        }
+                    }
+                    note["can_operate"] = can_operate;
+                    int64_t nid = (note.contains("id") && note.at("id").is_int64())
+                                  ? note.at("id").as_int64() : 0;
+                    auto cit = child_counts.find(nid);
+                    note["child_count"] = (cit != child_counts.end()) ? cit->second : 0;
+                }
+            }
+
+            if (paged) {
+                _log("INFO", "dnfs2", "get_notes 分页查询 pid=" + std::to_string(pid)
+                     + " page=" + std::to_string(page) + "/" + std::to_string(total_pages)
+                     + " 返回 " + std::to_string(result.size()) + "/" + std::to_string(total) + " 条");
+                json::object resp;
+                resp["items"]       = result;
+                resp["total"]       = total;
+                resp["page"]        = page;
+                resp["page_size"]   = page_size;
+                resp["total_pages"] = total_pages;
+                return make_json_obj(http::status::ok, resp, req);
+            }
+
+            _log("INFO", "dnfs2", "get_notes 查询 pid=" + std::to_string(pid)
+                 + " 返回 " + std::to_string(result.size()) + " 条");
+            return make_json(http::status::ok, json::serialize(result), req);
 
         } catch (const DnfsExp& e) {
             _log("WARNING", "dnfs2", std::string("get_notes: ") + e.what());

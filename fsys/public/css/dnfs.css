@@ -163,3 +163,79 @@ body::after {
     border-color: var(--error);
 }
 #delete-note:not(:disabled):active { transform: scale(0.96); }
+
+/* ===== 分页栏：与卡片同语言的圆角容器，页码/翻页/每页条数 ===== */
+.pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    margin: 4px 0 14px;
+    padding: 10px 14px;
+    background: var(--card);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+}
+.pager-info {
+    font-size: 0.8rem;
+    color: var(--fg-secondary);
+    margin-right: 6px;
+    user-select: none;
+}
+.pg-btn {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+    color: var(--fg);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+    font-weight: 600;
+    transition: border-color 0.15s, background 0.15s, color 0.15s, transform 0.1s;
+}
+.pg-btn:not(:disabled):hover {
+    opacity: 1;
+    border-color: var(--accent);
+    color: var(--accent-dark);
+}
+.pg-btn:not(:disabled):active { transform: scale(0.94); }
+.pg-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.pg-btn.pg-active,
+.pg-btn.pg-active:hover {
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-dark) 100%);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(232, 133, 58, 0.3);
+}
+.pg-gap {
+    color: var(--muted);
+    padding: 0 2px;
+    user-select: none;
+}
+.pg-size {
+    display: inline-block;
+    width: auto;
+    margin-left: 6px;
+    padding: 6px 8px;
+    font-size: 0.8rem;
+    border-radius: var(--radius-sm);
+}
+.pager.loading .pg-btn,
+.pager.loading .pg-size { pointer-events: none; opacity: 0.55; }
+
+@media (max-width: 480px) {
+    .pager { gap: 4px; padding: 8px 10px; }
+    .pg-btn { min-width: 30px; height: 30px; font-size: 0.8rem; }
+    .pager-info { width: 100%; text-align: center; margin: 0 0 2px; }
+    .pg-size { margin-left: 2px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .pager { animation: card-in 0.4s ease both; }
+}

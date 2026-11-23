@@ -3,10 +3,16 @@
 /* by qing.
  *
  * 用于获取一个节点下的所有子节点信息，0为根节点。
+ * page 缺省返回旧版裸数组；携带时走分页模式，返回
+ * {items,total,page,page_size,total_pages}（page_size 取全局设置）。
  */
-async function getNode(id) {
+async function getNode(id, page) {
 	try {
 		const obj = { "pid": id }
+		if (page != null) {
+			obj.page = page;
+			obj.page_size = page_size;
+		}
 		const jsonBody = JSON.stringify(obj)
 		console.log(jsonBody)
 		const res = await fetch('/get_notes', {
@@ -110,7 +116,9 @@ async function addNode(pid, title, content, is_public, everyone_editable) {
 		input_note_title.value = "";
 		input_note_content.value = "";
 		cancelEdit();	/* 退出编辑模式并重置高度 */
-		getNode(stack[stack.length - 1]).then(function(r) { load_notes(r); loadMap(r); })
+		/* 新节点 id 最大（升序排列），请求哨兵大页码由服务端钳制到末页，直达新节点 */
+		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+		getNode(cur, PAGE_LAST).then(function(r) { load_notes(r); loadMap(r); })
 
 		//if (result.success) {
 		alert(`添加节点成功`, result);
@@ -170,7 +178,8 @@ async function deleteNode(id) {
 		stack.pop();
 		stack_operate.pop();
 		stack_addable.pop();
-		getNode(stack[stack.length - 1]).then(function(r) { load_notes(r); loadMap(r); })
+		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+		getNode(cur, 1).then(function(r) { load_notes(r); loadMap(r); })
 
 		console.log(`删除节点成功`);
 		return result
@@ -227,7 +236,7 @@ async function deleteChild(id) {
 			input_note_content.value = "";
 		}
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { load_notes(r); loadMap(r); });
+		getNode(cur, current_page).then(function(r) { load_notes(r); loadMap(r); });
 
 		console.log(`删除节点成功`);
 		return result;
@@ -284,7 +293,7 @@ async function updateNode(id, pid, title, content, is_public, everyone_editable)
 		input_note_content.value = "";
 		cancelEdit();
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { load_notes(r); loadMap(r); });
+		getNode(cur, current_page).then(function(r) { load_notes(r); loadMap(r); });
 
 		alert('修改成功');
 		return result;
@@ -336,7 +345,7 @@ async function moveNode(id, pid, title, content) {
 		}
 
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { load_notes(r); loadMap(r); });
+		getNode(cur, current_page).then(function(r) { load_notes(r); loadMap(r); });
 
 		alert('移动成功');
 		return result;
@@ -825,6 +834,140 @@ var is_expand = window.innerWidth >= PANEL_EXPAND_MIN_WIDTH;
 var editing_id = null;	/* 编辑模式：正在编辑的节点 id，null 表示当前是新增模式 */
 var moving_node = null;	/* 移动模式：待移动的节点 {id, pid, title, content}，null 表示未在移动 */
 
+/* ===== 分页状态 =====
+ * 前端始终携带 page/page_size 请求（分页模式）；page_info 为后端返回的
+ * 分页元数据，旧版裸数组响应时为 null（隐藏分页栏，优雅降级）。
+ * 每页默认/上限 14 条；条数 localStorage 持久化（历史 20/50 自动回落 14）；
+ * 页码不持久化——进入新节点一律从第 1 页开始。 */
+var pager = document.getElementById('pager');
+var PAGE_SIZES = [7, 10, 14];
+var page_size = (function() {
+	try {
+		var v = parseInt(localStorage.getItem('dnfs_page_size'), 10);
+		return PAGE_SIZES.indexOf(v) !== -1 ? v : 14;
+	} catch (e) { return 14; }
+})();
+var current_page = 1;
+var page_info = null;
+var _page_loading = false;
+/* 哨兵大页码：服务端把 page 钳制到 total_pages，用于新增后直达末页 */
+const PAGE_LAST = 1000000000;
+
+/* 响应归一化：裸数组（旧版/降级）或分页对象均提取节点列表 */
+function itemsOf(r) {
+	if (Array.isArray(r)) return r;
+	return (r && Array.isArray(r.items)) ? r.items : [];
+}
+
+/* 页码窗口：总页数 ≤7 全显；否则首尾 + 当前页 ±1，间隔以省略号收拢 */
+function pageList(cur, total) {
+	if (total <= 7) {
+		var all = [];
+		for (var i = 1; i <= total; i++) all.push(i);
+		return all;
+	}
+	var set = {};
+	[1, total, cur - 1, cur, cur + 1].forEach(function(p) {
+		if (p >= 1 && p <= total) set[p] = true;
+	});
+	var arr = Object.keys(set).map(Number).sort(function(a, b) { return a - b; });
+	var out = [], prev = 0;
+	arr.forEach(function(p) {
+		if (p - prev > 1) out.push('...');
+		out.push(p);
+		prev = p;
+	});
+	return out;
+}
+
+function renderPager() {
+	pager.replaceChildren();
+	if (!page_info || page_info.total === 0) {
+		pager.style.display = 'none';
+		return;
+	}
+	pager.style.display = '';
+
+	var info = document.createElement('span');
+	info.className = 'pager-info';
+	info.textContent = '共 ' + page_info.total + ' 个节点'
+		+ (page_info.total_pages > 1 ? ' · 第 ' + page_info.page + '/' + page_info.total_pages + ' 页' : '');
+	pager.appendChild(info);
+
+	if (page_info.total_pages > 1) {
+		var prev_btn = document.createElement('button');
+		prev_btn.className = 'pg-btn';
+		prev_btn.textContent = '‹';
+		prev_btn.setAttribute('aria-label', '上一页');
+		prev_btn.disabled = (page_info.page <= 1);
+		prev_btn.addEventListener('click', function() { gotoPage(current_page - 1); });
+		pager.appendChild(prev_btn);
+
+		pageList(page_info.page, page_info.total_pages).forEach(function(p) {
+			if (p === '...') {
+				var gap = document.createElement('span');
+				gap.className = 'pg-gap';
+				gap.textContent = '…';
+				pager.appendChild(gap);
+				return;
+			}
+			var btn = document.createElement('button');
+			btn.className = 'pg-btn' + (p === page_info.page ? ' pg-active' : '');
+			btn.textContent = String(p);
+			btn.setAttribute('aria-label', '第 ' + p + ' 页');
+			if (p === page_info.page) btn.setAttribute('aria-current', 'page');
+			btn.addEventListener('click', function() { gotoPage(p); });
+			pager.appendChild(btn);
+		});
+
+		var next_btn = document.createElement('button');
+		next_btn.className = 'pg-btn';
+		next_btn.textContent = '›';
+		next_btn.setAttribute('aria-label', '下一页');
+		next_btn.disabled = (page_info.page >= page_info.total_pages);
+		next_btn.addEventListener('click', function() { gotoPage(current_page + 1); });
+		pager.appendChild(next_btn);
+	}
+
+	var size_sel = document.createElement('select');
+	size_sel.className = 'pg-size';
+	size_sel.setAttribute('aria-label', '每页条数');
+	PAGE_SIZES.forEach(function(n) {
+		var opt = document.createElement('option');
+		opt.value = String(n);
+		opt.textContent = n + ' / 页';
+		if (n === page_size) opt.selected = true;
+		size_sel.appendChild(opt);
+	});
+	size_sel.addEventListener('change', function() {
+		var v = Number(size_sel.value);
+		if (v === page_size) return;
+		if (!confirmLeaveIfDirty()) { size_sel.value = String(page_size); return; }
+		page_size = v;
+		try { localStorage.setItem('dnfs_page_size', String(page_size)); } catch (e) {}
+		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+		getNode(cur, 1).then(function(r) { load_notes(r); loadMap(r); }).catch(function() {});
+	});
+	pager.appendChild(size_sel);
+}
+
+/* 翻页：脏表单守卫与卡片导航同口径；请求期间禁用分页控件防连点 */
+function gotoPage(n) {
+	if (_page_loading || !page_info) return;
+	if (n < 1 || n > page_info.total_pages || n === current_page) return;
+	if (!confirmLeaveIfDirty()) return;
+	_page_loading = true;
+	pager.classList.add('loading');
+	var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+	getNode(cur, n)
+		.then(function(r) { load_notes(r); loadMap(r); })
+		.catch(function() {})
+		.finally(function() {
+			_page_loading = false;
+			pager.classList.remove('loading');
+		});
+}
+
 /* ===== 添加子节点权限（与后端 add_note 鉴权口径一致，仅用于表单显隐提示） ===== */
 function canAddUnder(item) {
 	if (!current_user || !current_user.login) return false;
@@ -1112,15 +1255,18 @@ function load_notes(main_node) {
 			cancelEdit();
 	}
 
-	/* 切换到新节点：清空搜索关键词，清除上一节点特效，再渲染当前层 */
-	current_children = Array.isArray(main_node) ? main_node : [];
+	/* 切换到新节点/新页：归一化响应（裸数组或分页对象），清搜索词与上一节点特效 */
+	current_children = itemsOf(main_node);
+	page_info = Array.isArray(main_node) ? null : (main_node || null);
+	if (page_info && typeof page_info.page === 'number') current_page = page_info.page;
 	if (searchtext) searchtext.value = "";
 	clearAllEffects();
 	renderCards(current_children);
+	renderPager();
 	inheritThemeStyle();
 	updateDeleteBtnVisibility();
 	updateFormPermission();
-	/* 层级切换后回到页面顶部，避免滚动条停留在上一层的深度 */
+	/* 层级/页码切换后回到页面顶部，避免滚动条停留在上一层的深度 */
 	window.scrollTo(0, 0);
 };
 
@@ -1166,7 +1312,7 @@ function renderCards(list) {
 			stack.push(id)
 			stack_operate.push(item.can_operate === true)
 			stack_addable.push(canAddUnder(item))
-			getNode(id).then(function(r) { load_notes(r); loadMap(r); })
+			getNode(id, 1).then(function(r) { load_notes(r); loadMap(r); })
 		});
 		ttl.appendChild(ttl1);
 		if (Number(item.is_public) === 0) {
@@ -1318,10 +1464,10 @@ function loadMap(children_json) {
 	fold_div.addEventListener("click", () => {
 		if (is_expand == true) {
 			is_expand = false;
-			getNode(stack.length == 0 ? 0 : stack[stack.length - 1]).then(loadMap);
+			getNode(stack.length == 0 ? 0 : stack[stack.length - 1], current_page).then(loadMap);
 		} else {
 			is_expand = true;
-			getNode(stack.length == 0 ? 0 : stack[stack.length - 1]).then(loadMap);
+			getNode(stack.length == 0 ? 0 : stack[stack.length - 1], current_page).then(loadMap);
 		}
 	});
 	if (need_return == true) {
@@ -1338,12 +1484,13 @@ function loadMap(children_json) {
             stack_addable.pop();
             /* 栈空（回到根）时取 0：原判断 stack.length >= 0 恒真，空栈取 stack[-1] 得 undefined */
             var id = (stack.length > 0) ? stack[stack.length - 1] : 0;
-            getNode(id).then(function(r) { load_notes(r); loadMap(r); });
+            getNode(id, 1).then(function(r) { load_notes(r); loadMap(r); });
         });
         minimap.appendChild(back);
     }
-    for (let i in children_json) {
-        let item = children_json[i];
+    var map_items = itemsOf(children_json);
+    for (let i in map_items) {
+        let item = map_items[i];
         let title = item.title;
         if (title && typeof title === 'string' && title.indexOf('__') === 0 && !__show_hidden) continue;
         let tag = document.createElement("div");
@@ -1445,7 +1592,7 @@ function renderUserPanel() {
 		clearAllEffects();
 		renderCards(current_children);
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { loadMap(r); });
+		getNode(cur, current_page).then(function(r) { loadMap(r); });
 		renderUserPanel();
 	});
 	userpanel.appendChild(hidden_btn);
@@ -1475,7 +1622,7 @@ function renderUserPanel() {
 	userpanel.appendChild(logout_tag);
 }
 
-getNode(0).then(function(r) { load_notes(r); loadMap(r); })
+getNode(0, 1).then(function(r) { load_notes(r); loadMap(r); })
 loadUserPanel();
 
 /* ===== 搜索框事件绑定：实时过滤当前层卡片；ESC 清空；回车不提交 ===== */
