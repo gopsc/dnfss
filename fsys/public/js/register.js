@@ -228,7 +228,7 @@ getCodeButton.addEventListener('click', async function () {
 		if (window.WafTip && WafTip.isBlocked(res, responseText)) throw new Error(WafTip.MESSAGE);
 		let result;
 		try { result = JSON.parse(responseText); } catch { throw new Error('服务器响应格式异常'); }
-		if (!res.ok || !result.success) throw new Error(result.message || '验证码发送失败');
+		if (!res.ok || !result.success) throw new Error(ApiErrors.zh(result, res.status, '验证码发送失败'));
 
 		codeTarget = email;
 		codeInput.value = '';
@@ -293,7 +293,7 @@ form.addEventListener('submit', async function (e) {
 		}
 
 		if (!res.ok) {
-			throw new Error(result.message || `注册失败（HTTP ${res.status}）`);
+			throw new Error(ApiErrors.zh(result, res.status, `注册失败（HTTP ${res.status}）`));
 		}
 
 		if (result.success) {
@@ -304,7 +304,7 @@ form.addEventListener('submit', async function (e) {
 			return;
 		}
 
-		alert(result.message || '注册失败');
+		alert(ApiErrors.zh(result, res.status, '注册失败'));
 
 	} catch (err) {
 		console.error('注册请求异常：', err);

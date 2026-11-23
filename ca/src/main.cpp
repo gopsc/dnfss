@@ -1293,7 +1293,9 @@ catch (const HttpException& e) {
 	json::value jv_r = {
 		{"success", false},
 		/* 客户端只给纯消息（e.message()）；e.what() 的 [Http][Error NNNN] 内部前缀
-		 * 仅保留在服务端 stderr/集中日志，不外泄（审计 A8） */
+		 * 仅保留在服务端 stderr/集中日志，不外泄（审计 A8）。
+		 * code 供前端做稳定的错误码→中文文案映射 */
+		{"code", e.code()},
 		{"message", e.message()}
 	};
 	res.set(http::field::content_type, "application/json");
@@ -2002,6 +2004,7 @@ http::response<http::string_body> handleRegister(
 		res.set("Retry-After", std::to_string(wait));
 		res.body() = json::serialize(json::value{
 			{"success", false},
+			{"code", 3001},
 			{"message", "Too many registration attempts. Please try again later."},
 			{"retry_after", wait}
 		});

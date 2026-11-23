@@ -138,7 +138,7 @@ form.addEventListener('submit', async function(e) {
 		if (window.WafTip && WafTip.isBlocked(res, responseText)) throw new Error(WafTip.MESSAGE);
 		let result;
 		try { result = JSON.parse(responseText); } catch { throw new Error('服务器响应格式异常'); }
-		if (!res.ok) throw new Error(result.message || '登录失败');
+		if (!res.ok) throw new Error(ApiErrors.zh(result, res.status, '登录失败'));
 		if (result.success) {
 			// Token 已由网关通过 HttpOnly Cookie 下发，JS 不再经手
 			alert('登录成功');
@@ -147,7 +147,7 @@ form.addEventListener('submit', async function(e) {
 			location.href = (redirect && /^\/(?![\/\\])/.test(redirect))
 				? redirect : '/dnfs.html';
 		} else {
-			alert(result.message || '登录失败');
+			alert(ApiErrors.zh(result, res.status, '登录失败'));
 		}
 	} catch (err) {
 		alert(err.message || '接口请求失败');
