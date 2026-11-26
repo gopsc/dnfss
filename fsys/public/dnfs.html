@@ -7,7 +7,7 @@
 		<title>树状笔记</title>
 		<link rel="stylesheet" href="css/theme.css">
 		<link rel="stylesheet" href="css/codeblock.css">
-		<link rel="stylesheet" href="css/dnfs.css">
+		<link rel="stylesheet" href="css/dnfs.css?v=2">
 	</head>
 	<body>
 		<div class="box">
@@ -18,6 +18,12 @@
 				</svg>
 				<input type="text" placeholder="搜索当前页节点..." id="searchtext" class="searchbox-input" autocomplete="off">
 				<button type="button" id="searchsubmit" class="searchbox-btn" aria-label="搜索">搜索</button>
+			</div>
+			<!-- 游客提示条：默认隐藏，/whoami 确认未登录后由 dnfs.js 显示 -->
+			<div id="guest-tip" class="guest-tip" style="display:none">
+				<span class="guest-tip-text">游客模式 · 正在浏览公开节点，登录后可创建自己的知识树</span>
+				<a class="guest-tip-link" href="/login.html?redirect=%2Fdnfs.html">登录</a>
+				<a class="guest-tip-link ghost" href="/register.html">注册</a>
 			</div>
 			<div id="userpanel" class="userpanel"></div>
 			<div id="minimap" class="minimap"></div>
@@ -58,7 +64,7 @@
 			<script src="js/markdown-it-12_0_0.js"></script>
 			<script src="js/validation.js?v=3"></script>
 			<script src="js/token_manager.js?v=2"></script>
-			<script src="js/dnfs.js?v=2"></script>
+			<script src="js/dnfs.js?v=3"></script>
 		</div>
 		<footer class="footer">
 			<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2024107064号-2</a>

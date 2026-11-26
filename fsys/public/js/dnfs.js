@@ -15,11 +15,13 @@ async function getNode(id, page) {
 		}
 		const jsonBody = JSON.stringify(obj)
 		console.log(jsonBody)
+		/* 读请求走公开链（不带 Target-Url）：ca 公开转发 → gateway 默认路由 → fsys 代理 → dnfs2。
+		 * 游客可浏览公开节点；登录用户由 fsys 自动 Cookie→Bearer 转换，私有节点仍可见。
+		 * 写请求（add/update/delete/move）仍带 Target-Url 走受保护链，强制登录。 */
 		const res = await fetch('/get_notes', {
 			method: 'POST',
 			headers: {
-				'Content-Type': 'application/json',	// 告诉服务器内容为json
-				'Target-Url': 'http://127.0.0.1:8006'
+				'Content-Type': 'application/json'
 			},
 			body: jsonBody
 		});
@@ -45,18 +47,44 @@ async function getNode(id, page) {
 			return;
 		}
 
-		if (!res.ok) {
-			throw new Error(result.message || `获取节点失败（HTTP ${res.status}）`);
+		/* 私有节点：dnfs2 对匿名/无权用户返回 403。
+		 * 游客引导登录（带 redirect 回跳）；已登录用户仅提示权限，不跳登录页 */
+		if (res.status === 403) {
+			/* 公开链对过期凭证不返 401（dnfs2 降级为匿名）：已登录用户遇 403 先复核身份，
+			 * 会话确已失效则同步为游客态并引导重新登录，避免误报"仅拥有者可见" */
+			if (current_user && current_user.login) {
+				try {
+					const w = await fetch('/whoami', {
+						method: 'POST',
+						headers: {'Content-Type': 'application/json'},
+						body: '{}'
+					});
+					if (w.ok) {
+						const u = await w.json();
+						if (!u.login) {
+							current_user = u;
+							var tip = document.getElementById('guest-tip');
+							if (tip) tip.style.display = '';
+							renderUserPanel();
+							updateFormPermission();
+						}
+					}
+				} catch (e) { /* 复核失败按原身份处理 */ }
+			}
+			if (current_user && current_user.login) {
+				alert('该节点不公开，仅节点拥有者可见');
+			} else if (confirm('该节点不公开，登录后才能查看。前往登录？')) {
+				location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search);
+			}
+			return;
 		}
 
-		//if (result.success) {
+		if (!res.ok) {
+			throw new Error(result.error || result.message || `获取节点失败（HTTP ${res.status}）`);
+		}
+
 		console.log(`获取节点成功`);
 		return result
-		//...
-
-		//} else {
-		//	alert(result.message || '获取节点失败');
-		//}
 
 	} catch (err) {
 		// 非 401 失败（网络异常 / 5xx / 非 JSON 响应）：提示真实原因并向上抛出，
@@ -1267,6 +1295,8 @@ function updateDeleteBtnVisibility() {
 }
 
 function load_notes(main_node) {
+	/* getNode 在 401/403/WAF 拦截时返回 undefined（可能不跳转），此时保持当前视图不变 */
+	if (!main_node) return;
 
 	/* 这个不能设置为空的 */
 	//article_title.textContent = "";
@@ -1483,6 +1513,7 @@ function applySearch() {
 }
 
 function loadMap(children_json) {
+	if (!children_json) return;
 	let need_return = false;
     minimap.replaceChildren();
 	var fold_div = document.createElement("div");
@@ -1549,6 +1580,9 @@ async function loadUserPanel() {
 		});
 		if (!res.ok) return;
 		current_user = await res.json();
+		/* 游客提示条：仅在确认未登录时显示（whoami 失败时保持隐藏，避免误报） */
+		var guest_tip = document.getElementById('guest-tip');
+		if (guest_tip) guest_tip.style.display = current_user.login ? 'none' : '';
 		/* 登录用户显示特殊节点面板（发布权限由后端按"节点拥有者或管理员"强制，
 		 * 非拥有者在他人节点下提交特殊节点会被 403 拒绝并提示） */
 		if (current_user.login) {
@@ -1563,6 +1597,8 @@ async function loadUserPanel() {
 
 function renderUserPanel() {
 	if (current_user == null) return;
+	/* 窄屏下 guest-tip 需按面板展开态避让固定定位的左上角面板（见 dnfs.css） */
+	document.body.classList.toggle('panel-expanded', userpanel_expand);
 	userpanel.replaceChildren();
 	let fold = document.createElement("div");
 	if (userpanel_expand) {
@@ -1577,7 +1613,26 @@ function renderUserPanel() {
 		renderUserPanel();
 	});
 	userpanel.appendChild(fold);
-	if (!userpanel_expand || !current_user.login) return;
+	/* 游客：展开时仅显示登录入口与回到主页，其余功能项（特效/隐藏/管理）不渲染 */
+	if (!current_user.login) {
+		if (userpanel_expand) {
+			let login_tag = document.createElement("div");
+			login_tag.className = "tag";
+			login_tag.textContent = "登录 / 注册";
+			login_tag.addEventListener("click", () => {
+				window.location.href = "/login.html?redirect=" + encodeURIComponent("/dnfs.html");
+			});
+			userpanel.appendChild(login_tag);
+
+			let guest_home = document.createElement("div");
+			guest_home.className = "tag";
+			guest_home.textContent = "回到主页";
+			guest_home.addEventListener("click", () => { window.location.href = "/"; });
+			userpanel.appendChild(guest_home);
+		}
+		return;
+	}
+	if (!userpanel_expand) return;
 
 	let back_to_index = document.createElement("div");
 	back_to_index.className = "tag";

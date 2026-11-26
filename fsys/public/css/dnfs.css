@@ -239,3 +239,51 @@ body::after {
 @media (prefers-reduced-motion: no-preference) {
     .pager { animation: card-in 0.4s ease both; }
 }
+
+/* ===== 游客提示条（仅未登录时显示，由 dnfs.js 控制） ===== */
+.guest-tip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0.5rem 0.9rem;
+    margin-bottom: 1rem;
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-size: 0.82rem;
+    color: var(--fg-secondary);
+}
+.guest-tip-text { line-height: 1.5; }
+.guest-tip-link {
+    padding: 0.2rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: opacity 0.15s;
+}
+.guest-tip-link:hover { opacity: 0.85; }
+.guest-tip-link.ghost {
+    background: transparent;
+    color: var(--accent-dark);
+    border: 1px solid var(--accent);
+}
+@media (max-width: 480px) {
+    .guest-tip { font-size: 0.78rem; padding: 0.45rem 0.7rem; }
+    .guest-tip-text { width: 100%; text-align: center; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .guest-tip { animation: card-in 0.4s ease both; }
+}
+/* 窄屏避让：userpanel 固定左上角（top:4.5rem），提示条按面板展开态下移，
+ * 折叠态避开 "?" 头像（底边≈127px），展开态避开整列面板（底边≈200px） */
+@media (max-width: 959px) {
+    .guest-tip { margin-top: 3.5rem; }
+    body.panel-expanded .guest-tip { margin-top: 9rem; }
+}
