@@ -68,7 +68,7 @@ gateway 侧仅做**存在性不变量**检查（显式 `Target-Url` 请求必须
 }
 ```
 
-成功：`{"success": true, "data": {"token": "<base64_payload>_<rsa_sign>"}}`，同时签发 `HttpOnly + Secure + SameSite=Lax` 的 `q4_token` Cookie。
+成功：`{"success": true, "data": {"token": "<base64_payload>_<rsa_sign>"}}`，同时签发 `HttpOnly + Secure + SameSite=Lax` 的 `q4_token` Cookie（`Max-Age = keep_time × refresh_grace_multiplier`，比 Token 长寿，保证 Token 过期后宽限期内仍可携带 Cookie 刷新）。
 错误码：`400`（参数/CAPTCHA 错误）、`401`（账号/密码错）、`429`（限流）。
 
 ### `POST /register` / `POST /register/send_code` / `POST /reset/send_code` / `POST /reset_password`
@@ -79,7 +79,7 @@ gateway 侧仅做**存在性不变量**检查（显式 `Target-Url` 请求必须
 
 - `/logout`：吊销当前 Token 的 jti 并清除 Cookie。
 - `/refresh_token`：宽限期（iat + keep_time × refresh_grace_multiplier）内换发新 Token，旧 jti 吊销，刷新次数超 `max_refresh` 后需重新登录。
-- `/whoami`：恒 200，未登录返回 `{"login": false}`。
+- `/whoami`：恒 200，未登录返回 `{"login": false}`；登录时附加 `iat / created_at / keep_time` 供前端估算过期。时间戳为**机器本地时间**（`%Y-%m-%d %H:%M:%S`，无时区后缀），客户端须按本地时间解析，不得按 UTC 解释。
 - `/admin/verify`：fail-closed，非管理员/无效 Token 一律 401（供 core:5200 管理员接口鉴权）。
 
 ### `GET/POST *`（前置转发）

@@ -1515,11 +1515,13 @@ http::response<http::string_body> handleLogin(
 	};
 	res.set("Connection", "close");
 
-	/* 签发 HttpOnly Cookie（防 XSS 窃取 Token；JS 不再经手 Token） */
+	/* 签发 HttpOnly Cookie（防 XSS 窃取 Token；JS 不再经手 Token）
+	 * Max-Age 取 keep_time × 宽限期倍数：Cookie 须比 Token 活得久，
+	 * Token 过期后浏览器仍携带 Cookie，/refresh_token 才能在宽限期内换发 */
 	{
 		std::string ck = "q4_token=" + token +
 			"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" +
-			std::to_string(_TOKEN_KEEP_TIME);
+			std::to_string(_TOKEN_KEEP_TIME * _TOKEN_REFRESH_GRACE_MULTIPLIER);
 		res.set("Set-Cookie", ck);
 	}
 
@@ -1728,7 +1730,11 @@ http::response<http::string_body> handleRefreshToken(
 			THROW_EX_CUSTOM(HttpException, 4002, "Invalid token format", 400, "/refresh_token");
 		}
 		auto _PUBL = MyRSA::Public_Key::from_pem(_KEYGEN->get_public_key_pem());
-		if (!_PUBL.Verify(auth, sign))
+		// Verify 对非法签名格式（如奇数长度 hex）会抛异常，与 verify_token 同口径捕获按 401 处理
+		bool sig_ok = false;
+		try { sig_ok = _PUBL.Verify(auth, sign); }
+		catch (const std::exception&) { sig_ok = false; }
+		if (!sig_ok)
 			THROW_EX_CUSTOM(HttpException, 4003, "Invalid token signature", 401, "/refresh_token");
 		json::value jv_t;
 		try { jv_t = json::parse(auth); }
@@ -1841,11 +1847,11 @@ http::response<http::string_body> handleRefreshToken(
 	std::string new_sign = _PRIV.Sign(new_data);
 	std::string new_token = new_auth + "_" + new_sign;
 
-	/* Set-Cookie */
+	/* Set-Cookie（Max-Age 与登录同口径：keep_time × 宽限期倍数，保证宽限期内 Cookie 仍在） */
 	{
 		std::string ck = "q4_token=" + new_token +
 			"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" +
-			std::to_string(keep_time);
+			std::to_string(keep_time * _TOKEN_REFRESH_GRACE_MULTIPLIER);
 		res.set("Set-Cookie", ck);
 	}
 
