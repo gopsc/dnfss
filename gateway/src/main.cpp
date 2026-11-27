@@ -656,27 +656,33 @@ bool is_special_header(const std::string &header) {
 bool is_safe_target(const std::string& target) {
 	// 请求路径安全性校验（P1-1）
 	// 防御目标：路径遍历、协议注入、空字节、非绝对路径形式
+	// 仅校验 '?' 前的路径段：查询串是 opaque 数据，下游（fsys 静态 / dnfs2 / core）
+	// 均按路径路由、查询串单独解析；若连查询串一起拒编码字符，会误杀
+	// ?redirect=%2F... 等合法参数（编码斜杠在 query 中不构成遍历）
 
 	if (target.empty()) return false;
 
+	const std::string path = target.substr(0, target.find('?'));
+	if (path.empty()) return false;
+
 	// 必须以 '/' 开头（拒绝 "http://evil.com/..." 等绝对 URI 形式）
-	if (target[0] != '/') return false;
+	if (path[0] != '/') return false;
 
 	// 拒绝空字节（防止截断绕过）
-	if (target.find('\0') != std::string::npos) return false;
+	if (path.find('\0') != std::string::npos) return false;
 
 	// 拒绝路径遍历：明文 ".."
-	if (target.find("..") != std::string::npos) return false;
+	if (path.find("..") != std::string::npos) return false;
 
 	// 拒绝路径遍历：URL 编码形式（%2e / %2E，含 %2f / %5c 的编码变体）
-	std::string lower_target;
-	lower_target.reserve(target.size());
-	for (char c : target) {
-		lower_target.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+	std::string lower_path;
+	lower_path.reserve(path.size());
+	for (char c : path) {
+		lower_path.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
 	}
-	if (lower_target.find("%2e") != std::string::npos) return false;
-	if (lower_target.find("%2f") != std::string::npos) return false;
-	if (lower_target.find("%5c") != std::string::npos) return false;
+	if (lower_path.find("%2e") != std::string::npos) return false;
+	if (lower_path.find("%2f") != std::string::npos) return false;
+	if (lower_path.find("%5c") != std::string::npos) return false;
 
 	return true;
 }
