@@ -476,6 +476,8 @@ function renderMarkdown(element, content) {
 
 /* 与后端 base64 上限（3.5M 字符）对齐：原始文件约 2.5MB */
 var SP_MAX_FILE_BYTES = 2.5 * 1024 * 1024;
+/* 与后端 kSpMaxPureCode 对齐：纯代码节点 2MB（按 UTF-8 字节计） */
+var SP_MAX_CODE_BYTES = 2 * 1024 * 1024;
 
 function parseSp(content) {
 	if (typeof content !== 'string') return null;
@@ -1154,6 +1156,10 @@ async function buildSubmitContent() {
 	if (t === 'code') {
 		var raw = input_note_content.value;
 		if (!raw.trim()) { alert('请输入代码'); return null; }
+		if (new TextEncoder().encode(raw).length > SP_MAX_CODE_BYTES) {
+			alert('纯代码内容过大（上限 2MB）');
+			return null;
+		}
 		return JSON.stringify({ _sp: 'code', code: raw });
 	}
 	if (t === 'style') {

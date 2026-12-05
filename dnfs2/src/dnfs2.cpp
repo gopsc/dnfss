@@ -67,8 +67,8 @@ static constexpr size_t kMaxBodySize = 10 * 1024 * 1024;
 
 // 特殊节点
 static constexpr size_t kSpMaxCode         = 512 * 1024;
+static constexpr size_t kSpMaxPureCode     = 2 * 1024 * 1024;   // code 纯代码节点上限（原样展示不执行，放宽于 js）
 static constexpr size_t kSpMaxData         = 3500 * 1024;
-static constexpr size_t kSpReviewCodePrefix = 4000;
 static constexpr size_t kSpMaxCss          = 256 * 1024;   // style 节点 CSS 上限
 static constexpr size_t kSpMaxThemeVars    = 64;           // theme 节点变量条数上限
 static constexpr size_t kSpMaxThemeKey     = 64;
@@ -313,15 +313,17 @@ static json::value parse_sp(const std::string& content) {
 static void validate_sp(const json::object& sp) {
     std::string t = std::string(sp.at("_sp").as_string());
 
-    // code 为纯代码节点：与 js 同字段同上限，前端仅原样展示不执行
+    // code 为纯代码节点：与 js 同字段，上限放宽至 2MB（前端仅原样展示不执行）
     if (t == "js" || t == "code") {
         if (!sp.contains("code") || !sp.at("code").is_string())
             throw DnfsExp("代码内容不能为空", 400);
         std::string code = std::string(sp.at("code").as_string());
         if (code.empty() || code.find_first_not_of(" \t\r\n") == std::string::npos)
             throw DnfsExp("代码内容不能为空", 400);
-        if (code.size() > kSpMaxCode)
-            throw DnfsExp("代码内容过大（上限 512KB）", 400);
+        if (t == "js" && code.size() > kSpMaxCode)
+            throw DnfsExp("前端代码过大（上限 512KB）", 400);
+        if (t == "code" && code.size() > kSpMaxPureCode)
+            throw DnfsExp("纯代码内容过大（上限 2MB）", 400);
     } else if (t == "file") {
         if (!sp.contains("name") || !sp.at("name").is_string())
             throw DnfsExp("文件节点缺少文件名", 400);
@@ -392,17 +394,11 @@ static std::string sp_review_text(const std::string& title, const json::object& 
 
     std::string t = std::string(sp.at("_sp").as_string());
     if (t == "js" || t == "code") {
-        if (sp.contains("code") && sp.at("code").is_string()) {
-            std::string code = std::string(sp.at("code").as_string());
-            if (code.size() > kSpReviewCodePrefix) code = code.substr(0, kSpReviewCodePrefix);
-            parts.push_back(code);
-        }
+        if (sp.contains("code") && sp.at("code").is_string())
+            parts.push_back(std::string(sp.at("code").as_string()));
     } else if (t == "style") {
-        if (sp.contains("css") && sp.at("css").is_string()) {
-            std::string css = std::string(sp.at("css").as_string());
-            if (css.size() > kSpReviewCodePrefix) css = css.substr(0, kSpReviewCodePrefix);
-            parts.push_back(css);
-        }
+        if (sp.contains("css") && sp.at("css").is_string())
+            parts.push_back(std::string(sp.at("css").as_string()));
     } else if (t == "theme") {
         if (sp.contains("vars") && sp.at("vars").is_object())
             parts.push_back(json::serialize(sp.at("vars")));

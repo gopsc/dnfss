@@ -30,8 +30,8 @@ CORS(app)
 
 review_agent = ReviewAgent()
 
-# ── 内容大小限制（10KB，审核文本不应超过此值）──
-MAX_CONTENT_LENGTH = 10 * 1024
+# ── 内容大小限制（20480 字符，按 str 长度计；超限 413，调用方 fail-closed）──
+MAX_CONTENT_LENGTH = 20 * 1024
 
 # ── 简易滑动窗口限流器 ──────────────────────────────────────────────
 # /review: 30次/分钟/IP（正常审核请求）
@@ -102,7 +102,7 @@ def review():
 
     # 内容大小限制
     if len(content) > MAX_CONTENT_LENGTH:
-        return jsonify({"error": f"content too large, max {MAX_CONTENT_LENGTH} bytes"}), 413
+        return jsonify({"error": f"content too large, max {MAX_CONTENT_LENGTH} chars"}), 413
 
     result = review_agent.review(content)
     return jsonify(result), 200
