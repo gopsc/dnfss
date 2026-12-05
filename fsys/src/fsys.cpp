@@ -710,6 +710,7 @@ void FsysServer::run() {
         };
     };
     server.post("/get_notes",    dnfs_handler("get_notes"));
+    server.post("/get_note_content", dnfs_handler("get_note_content"));
     server.post("/add_note",     dnfs_handler("add_note"));
     server.post("/delete_note",  dnfs_handler("delete_note"));
     server.post("/update_note",  dnfs_handler("update_note"));
@@ -719,6 +720,7 @@ void FsysServer::run() {
         return _cors_preflight(req);
     };
     server.options("/get_notes",   options_handler);
+    server.options("/get_note_content", options_handler);
     server.options("/add_note",    options_handler);
     server.options("/delete_note", options_handler);
     server.options("/update_note", options_handler);

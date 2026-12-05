@@ -287,3 +287,44 @@ body::after {
     .guest-tip { margin-top: 3.5rem; }
     body.panel-expanded .guest-tip { margin-top: 9rem; }
 }
+
+/* ===== 卡片内容分批加载：转圈占位 / 失败重试（get_notes 元数据化后内容单独拉取） ===== */
+.content-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    color: var(--muted);
+    font-size: 0.85em;
+    user-select: none;
+}
+.content-spinner {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .content-spinner { animation: content-spin 0.8s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+    /* 降级：不旋转，仅保留静态"内容加载中…"文案 */
+    .content-spinner { display: none; }
+}
+@keyframes content-spin {
+    to { transform: rotate(360deg); }
+}
+.content-error {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 0.85em;
+    color: var(--error);
+    background: var(--error-bg);
+    cursor: pointer;
+    user-select: none;
+    transition: opacity 0.15s;
+}
+.content-error:hover { opacity: 0.8; }

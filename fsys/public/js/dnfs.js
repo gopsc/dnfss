@@ -96,6 +96,135 @@ async function getNode(id, page) {
 	}
 }
 
+/* by qing — 单节点内容拉取：get_notes 已元数据化（不含 content），内容按 id 单独获取。
+ * 与 getNode 同走公开读链（不带 Target-Url），登录用户由 fsys 自动 Cookie→Bearer。
+ * 任何失败（403/404/网络/非 JSON）返回 null，由调用方展示失败态；不弹 alert。 */
+async function fetchNoteContent(id) {
+	try {
+		const res = await fetch('/get_note_content', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ id: Number(id) })
+		});
+		const text = await res.text();
+		if (window.WafTip && WafTip.isBlocked(res, text)) {
+			alert(WafTip.MESSAGE);
+			return null;
+		}
+		if (res.status === 401) {
+			location.href = '/login.html';
+			return null;
+		}
+		let data;
+		try { data = JSON.parse(text); } catch (e) { return null; }
+		if (!res.ok) return null;
+		if (data && typeof data.content === 'string') return data.content;
+		return null;
+	} catch (e) {
+		console.error('获取节点内容失败 id=', id, e);
+		return null;
+	}
+}
+
+/* ===== 整页内容分批加载池 =====
+ * load_notes 每次导航/翻页自增 _content_gen，池内回填前校验代际，
+ * 防止快速导航时旧内容填入新页面（仿 _inherit_gen）。 */
+var _content_gen = 0;
+var CONTENT_CONCURRENCY = 3;
+
+function isHiddenItem(item) {
+	return !__show_hidden && item.title && typeof item.title === 'string'
+		&& item.title.indexOf('__') === 0;
+}
+
+function makeContentLoading() {
+	var div = document.createElement('div');
+	div.className = 'content-loading';
+	var spin = document.createElement('span');
+	spin.className = 'content-spinner';
+	div.appendChild(spin);
+	var txt = document.createElement('span');
+	txt.className = 'content-loading-text';
+	txt.textContent = '内容加载中…';
+	div.appendChild(txt);
+	return div;
+}
+
+function makeContentError(item) {
+	var err = document.createElement('div');
+	err.className = 'content-error';
+	err.textContent = '内容加载失败 · 点击重试';
+	err.addEventListener('click', function(e) {
+		e.stopPropagation();
+		retryContent(item);
+	});
+	return err;
+}
+
+/* 按 item 身份定位当前 DOM 中的卡片内容容器（重渲染后引用会更新） */
+function cardCttOf(item) {
+	var cards = recommend_list.querySelectorAll('.card');
+	for (var i = 0; i < cards.length; i++) {
+		if (cards[i].__item === item) return cards[i].__ctt || null;
+	}
+	return null;
+}
+
+/* 内容到达/失败统一回填：写回 item 缓存，替换卡片占位；隐藏节点应用特效 */
+function onContentArrived(item, content, gen) {
+	if (gen !== _content_gen) return;
+	var ctt = cardCttOf(item);
+	if (content == null) {
+		item.__content_failed = true;
+		if (ctt) {
+			ctt.replaceChildren();
+			ctt.appendChild(makeContentError(item));
+		}
+		return;
+	}
+	item.content = content;
+	if (isHiddenItem(item)) {
+		applyHiddenNodeEffects(item);
+	} else if (ctt) {
+		ctt.replaceChildren();
+		renderContent(ctt, item);
+	}
+	/* 新到内容纳入搜索过滤 */
+	if (searchtext && searchtext.value.trim()) applySearch();
+}
+
+function retryContent(item) {
+	item.__content_failed = false;
+	var ctt = cardCttOf(item);
+	if (ctt) {
+		ctt.replaceChildren();
+		ctt.appendChild(makeContentLoading());
+	}
+	var gen = _content_gen;
+	fetchNoteContent(item.id).then(function(content) {
+		onContentArrived(item, content, gen);
+	});
+}
+
+/* 并发池：对 content 未加载的项逐个拉取（fetchNoteContent 永不 reject） */
+function loadContents(items) {
+	var gen = _content_gen;
+	var pending = items.filter(function(it) {
+		return it.content == null && !it.__content_failed;
+	});
+	var idx = 0;
+	function next() {
+		if (gen !== _content_gen) return;
+		if (idx >= pending.length) return;
+		var item = pending[idx++];
+		fetchNoteContent(item.id).then(function(content) {
+			onContentArrived(item, content, gen);
+			next();
+		});
+	}
+	for (var w = 0; w < CONTENT_CONCURRENCY; w++) next();
+}
+
 /* by qing
  *
  * 用于向dnfs添加节点
@@ -386,8 +515,17 @@ async function moveNode(id, pid, title, content) {
 	}
 }
 
-/* by qing — 点击卡片"移动"：暂存节点信息，底部弹出移动条 */
-function startMove(item) {
+/* by qing — 点击卡片"移动"：暂存节点信息，底部弹出移动条。
+ * moveNode 需原样携带 content 提交 update_note，内容未加载时先按需拉取 */
+async function startMove(item) {
+	if (item.content == null) {
+		var content = await fetchNoteContent(item.id);
+		onContentArrived(item, content, _content_gen);
+		if (item.content == null) {
+			alert('内容加载失败，请检查网络后重试');
+			return;
+		}
+	}
 	moving_node = { id: Number(item.id), pid: item.pid, title: item.title, content: item.content };
 	renderMoveBar();
 }
@@ -763,15 +901,15 @@ function formatBytes(n) {
 /* ===== 祖先主题/样式继承 =====
  * 当前节点不存在 theme/style 子节点时，沿 stack 向根搜索最近祖先的对应节点，
  * 自动注入其 CSS。已存在的不重复搜索（hasTheme/hasStyle 分别控制）。
+ * 列表已元数据化：按 sp_type 定位特殊节点，再单独拉取内容。
  * 用静默 fetch 替代 getNode（不弹 alert、不抛异常），仅日志输出。 */
 var _inherit_gen = 0;
 function inheritThemeStyle() {
 	var hasTheme = false, hasStyle = false;
 	for (var i = 0; i < current_children.length; i++) {
-		var sp = parseSp(current_children[i].content);
-		if (!sp) continue;
-		if (sp._sp === 'theme') hasTheme = true;
-		if (sp._sp === 'style') hasStyle = true;
+		var t = current_children[i].sp_type;
+		if (t === 'theme') hasTheme = true;
+		if (t === 'style') hasStyle = true;
 	}
 	if (hasTheme && hasStyle) return;
 
@@ -798,7 +936,13 @@ function inheritThemeStyle() {
 				if (!Array.isArray(data)) { console.log('[继承] pid=', pid, '非数组'); continue; }
 				console.log('[继承] pid=', pid, '返回', data.length, '个子节点');
 				for (var j = 0; j < data.length; j++) {
-					var sp = parseSp(data[j].content);
+					var t = data[j].sp_type;
+					if (t === 'theme' && hasTheme) continue;
+					if (t === 'style' && hasStyle) continue;
+					if (t !== 'theme' && t !== 'style') continue;
+					var c = await fetchNoteContent(data[j].id);
+					if (gen !== _inherit_gen) return;
+					var sp = parseSp(c);
 					if (!sp) continue;
 					if (!hasTheme && sp._sp === 'theme') {
 						console.log('[继承] 找到主题:', data[j].title, 'id=', data[j].id);
@@ -1238,8 +1382,17 @@ delete_note.addEventListener('click', (event) => {
 })
 
 /* by qing — 点击卡片"编辑"：把节点标题/内容载入下方表单，进入编辑模式。
- * 特殊节点：js/style/theme 回填对应文本到文本域；file 记住原信封（未选新文件则原样提交） */
-function startEdit(item) {
+ * 特殊节点：js/style/theme 回填对应文本到文本域；file 记住原信封（未选新文件则原样提交）。
+ * 列表已元数据化：内容未加载时先按需拉取，失败则中止 */
+async function startEdit(item) {
+	if (item.content == null) {
+		var content = await fetchNoteContent(item.id);
+		onContentArrived(item, content, _content_gen);
+		if (item.content == null) {
+			alert('内容加载失败，请检查网络后重试');
+			return;
+		}
+	}
 	editing_id = item.id;
 	input_note_title.value = item.title;
 	flag_public.checked = Number(item.is_public) !== 0;
@@ -1342,12 +1495,14 @@ function load_notes(main_node) {
 	}
 
 	/* 切换到新节点/新页：归一化响应（裸数组或分页对象），清搜索词与上一节点特效 */
+	_content_gen++;	/* 作废上一页仍在途的内容请求回填 */
 	current_children = itemsOf(main_node);
 	page_info = Array.isArray(main_node) ? null : (main_node || null);
 	if (page_info && typeof page_info.page === 'number') current_page = page_info.page;
 	if (searchtext) searchtext.value = "";
 	clearAllEffects();
 	renderCards(current_children);
+	loadContents(current_children);
 	renderPager();
 	inheritThemeStyle();
 	updateDeleteBtnVisibility();
@@ -1381,7 +1536,11 @@ function renderCards(list) {
 	for (let i in list) {
 		let item = list[i]
 		if (item.title && typeof item.title === 'string' && item.title.indexOf('__') === 0) {
-			if (!__show_hidden) { applyHiddenNodeEffects(item); continue; }
+			if (!__show_hidden) {
+				/* 内容已缓存（开关重渲染）立即应用；未加载的由内容加载池到达后应用 */
+				if (item.content != null) applyHiddenNodeEffects(item);
+				continue;
+			}
 		}
 		console.log(item)
 		let card = document.createElement('div');
@@ -1442,7 +1601,14 @@ function renderCards(list) {
 		ttl.appendChild(wrt_div);
 		ttl.appendChild(sts_div);
 		let ctt = document.createElement('p');
-		renderContent(ctt, item);
+		card.__ctt = ctt;	/* 内容容器引用，供加载池到达后回填 */
+		if (item.content != null) {
+			renderContent(ctt, item);
+		} else if (item.__content_failed) {
+			ctt.appendChild(makeContentError(item));
+		} else {
+			ctt.appendChild(makeContentLoading());
+		}
 		card.appendChild(ctt)
 		if (item.can_operate === true) {
 			let act_div = document.createElement('div');

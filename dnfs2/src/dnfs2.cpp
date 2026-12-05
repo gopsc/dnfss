@@ -528,6 +528,7 @@ public:
 
         // 注册路由
         server.post("/get_notes",   [this](const auto& req, const auto&) { return _handle_get_notes(req); });
+        server.post("/get_note_content", [this](const auto& req, const auto&) { return _handle_get_note_content(req); });
         server.post("/add_note",    [this](const auto& req, const auto&) { return _handle_add_note(req); });
         server.post("/delete_note", [this](const auto& req, const auto&) { return _handle_delete_note(req); });
         server.post("/update_note", [this](const auto& req, const auto&) { return _handle_update_note(req); });
@@ -1150,6 +1151,22 @@ private:
                                   ? note.at("id").as_int64() : 0;
                     auto cit = child_counts.find(nid);
                     note["child_count"] = (cit != child_counts.end()) ? cit->second : 0;
+
+                    // 元数据化：列表不下发 content，仅标注特殊节点类型 sp_type
+                    // （前端据此定位 theme/style 等节点后单独拉取内容）。
+                    // 单条脏信封兜底为 null，不让整页列表 500。
+                    note["sp_type"] = nullptr;
+                    if (note.contains("content") && note.at("content").is_string()) {
+                        try {
+                            json::value sp = parse_sp(std::string(note.at("content").as_string()));
+                            if (!sp.is_null() && sp.is_object()) {
+                                note["sp_type"] = std::string(sp.as_object().at("_sp").as_string());
+                            }
+                        } catch (const std::exception&) {
+                            // 非法信封按普通节点处理
+                        }
+                    }
+                    note.erase("content");
                 }
             }
 
@@ -1175,6 +1192,54 @@ private:
             return make_error(static_cast<http::status>(e.status()), e.what(), req);
         } catch (const std::exception& e) {
             _log("ERROR", "dnfs2", std::string("get_notes 内部错误: ") + e.what());
+            return make_error(http::status::internal_server_error, "内部错误", req);
+        }
+    }
+
+    // 单节点内容读取：get_notes 已元数据化，内容由前端按 id 单独拉取。
+    // 不计 views、不送审核；Token 可选，与 get_notes 同口径降级。
+    http::response<http::string_body> _handle_get_note_content(
+        const http::request<http::string_body>& req)
+    {
+        try {
+            json::object body = parse_request_body(req);
+            int64_t id = get_int(body, "id");
+            if (id <= 0) {
+                throw DnfsExp("非法参数: id 必须为正整数", 400);
+            }
+
+            std::optional<UserInfo> info = std::nullopt;
+            std::string token = extract_token(req);
+            if (!token.empty()) {
+                try {
+                    info = decode_token(token);
+                } catch (const DnfsExp&) {
+                    info = std::nullopt;  // Token 无效时按未登录处理
+                }
+            }
+
+            auto note = _note_row(id);
+            if (!note) {
+                throw DnfsExp("节点不存在", 404);
+            }
+            if (!_can_view(*note, info)) {
+                throw DnfsExp("节点不公开", 403);
+            }
+
+            std::string content;
+            if (note->contains("content") && note->at("content").is_string()) {
+                content = std::string(note->at("content").as_string());
+            }
+            json::object resp;
+            resp["id"] = id;
+            resp["content"] = content;
+            return make_json_obj(http::status::ok, resp, req);
+
+        } catch (const DnfsExp& e) {
+            _log("WARNING", "dnfs2", std::string("get_note_content: ") + e.what());
+            return make_error(static_cast<http::status>(e.status()), e.what(), req);
+        } catch (const std::exception& e) {
+            _log("ERROR", "dnfs2", std::string("get_note_content 内部错误: ") + e.what());
             return make_error(http::status::internal_server_error, "内部错误", req);
         }
     }
