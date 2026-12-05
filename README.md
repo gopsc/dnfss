@@ -147,7 +147,7 @@
 - 数据操作：libmsg `RpcClient` 调 db2 `execute` 路由（与 Python 版调 db 路径一致）。
 - 内容审核：HttpClient POST ai_review `/review`，fail-closed。
 - 异步日志：libmsg `AsyncQueue` 写入 db2 Logs 表。
-- 特殊节点：`js` / `file` / `style` / `theme` 四类，样式与主题节点支持界面注入换肤（节点作用域生效，详见 [docs/dnfs_custom_themes.md](docs/dnfs_custom_themes.md)）。
+- 特殊节点：`js` / `code` / `file` / `style` / `theme` 五类（`code` 为纯代码节点，内容原样展示不渲染不执行），样式与主题节点支持界面注入换肤（节点作用域生效，详见 [docs/dnfs_custom_themes.md](docs/dnfs_custom_themes.md)）。
 - 配置通过 CLI 参数 + 环境变量 + 默认值，不依赖 confs；详见 [dnfs2/README.md](dnfs2/README.md)。
 
 ### db（通用数据库服务 · 遗留）

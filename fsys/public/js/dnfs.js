@@ -471,7 +471,7 @@ function renderMarkdown(element, content) {
 }
 
 /* ===== by qing — 特殊节点 =====
- * 信封：content 为 {"_sp":"js|file|style|theme", ...} JSON，普通内容走 Markdown。
+ * 信封：content 为 {"_sp":"js|code|file|style|theme", ...} JSON，普通内容走 Markdown。
  * 发布权限由后端 dnfs 强制（节点拥有者或管理员），前端仅做展示与表单切换。 */
 
 /* 与后端 base64 上限（3.5M 字符）对齐：原始文件约 2.5MB */
@@ -486,7 +486,7 @@ function parseSp(content) {
 	} catch (e) {
 		return null;	// 非法信封按普通文本展示（后端发布时已拦截，这里是兜底）
 	}
-	if (obj && typeof obj === 'object' && ['js', 'file', 'style', 'theme'].indexOf(obj._sp) !== -1) return obj;
+	if (obj && typeof obj === 'object' && ['js', 'code', 'file', 'style', 'theme'].indexOf(obj._sp) !== -1) return obj;
 	return null;
 }
 
@@ -506,6 +506,7 @@ function renderContent(container, item) {
 		}
 	}
 	if (sp._sp === 'js') renderSpJs(container, sp, appendNote);
+	else if (sp._sp === 'code') renderSpCode(container, sp, appendNote);
 	else if (sp._sp === 'file') renderSpFile(container, sp, appendNote);
 	else if (sp._sp === 'style' || sp._sp === 'theme') renderSpCss(container, sp, appendNote, item);
 }
@@ -600,6 +601,16 @@ function renderSpJs(container, sp, appendNote) {
 	appendNote();
 	/* 含前端内容的节点渲染到当前页面时自动执行（无特效模式下跳过） */
 	if (!sp_effects_disabled) startEffect();
+}
+
+/* 纯代码节点：内容原样展示，不做 Markdown 渲染、不高亮、不执行。
+ * textContent 写入 <pre>，任何 HTML/脚本字符均按字面文本显示。 */
+function renderSpCode(container, sp, appendNote) {
+	var pre = document.createElement('pre');
+	pre.className = 'sp-code';
+	pre.textContent = sp.code || '';
+	container.appendChild(pre);
+	appendNote();
 }
 
 /* 文件节点：base64 → Blob → 触发下载（blob: 下载不受 CSP 限制） */
@@ -1094,6 +1105,7 @@ sp_type.addEventListener('change', function() {
 		sp_edit_original = null;
 	}
 	if (t === 'js') input_note_content.placeholder = '请输入完整前端代码（可含 HTML/CSS/JS）';
+	else if (t === 'code') input_note_content.placeholder = '请输入代码（原样展示，不渲染、不执行）';
 	else if (t === 'style') input_note_content.placeholder = '请输入 CSS（如 .card { border-radius: 16px }），发布后全界面生效';
 	else if (t === 'theme') input_note_content.placeholder = '每行一个变量，如 --accent: #e8853a';
 	else input_note_content.placeholder = '';
@@ -1138,6 +1150,11 @@ async function buildSubmitContent() {
 		var code = input_note_content.value;
 		if (!code.trim()) { alert('请输入前端代码'); return null; }
 		return JSON.stringify({ _sp: 'js', code: code });
+	}
+	if (t === 'code') {
+		var raw = input_note_content.value;
+		if (!raw.trim()) { alert('请输入代码'); return null; }
+		return JSON.stringify({ _sp: 'code', code: raw });
 	}
 	if (t === 'style') {
 		var css = input_note_content.value;
@@ -1224,8 +1241,8 @@ function startEdit(item) {
 	updateFormPermission();
 	var sp = parseSp(item.content);
 	sp_edit_original = null;
-	if (sp && sp._sp === 'js') {
-		sp_type.value = 'js';
+	if (sp && (sp._sp === 'js' || sp._sp === 'code')) {
+		sp_type.value = sp._sp;
 		sp_type.dispatchEvent(new Event('change'));
 		input_note_content.value = sp.code || '';
 	} else if (sp && sp._sp === 'style') {
@@ -1465,7 +1482,7 @@ function itemSearchText(item) {
 		var sp = parseSp(c);
 		if (!sp) {
 			parts.push(c);
-		} else if (sp._sp === 'js') {
+		} else if (sp._sp === 'js' || sp._sp === 'code') {
 			if (sp.code) parts.push(sp.code);
 			if (sp.note) parts.push(sp.note);
 		} else if (sp._sp === 'style') {

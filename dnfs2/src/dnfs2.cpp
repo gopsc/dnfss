@@ -281,7 +281,7 @@ static std::string note_owner_of(const json::object& note) {
 // 特殊节点校验
 // ============================================================================
 
-static const std::vector<std::string> kSpTypes = {"js", "file", "style", "theme"};
+static const std::vector<std::string> kSpTypes = {"js", "code", "file", "style", "theme"};
 
 // 识别特殊节点信封：合法信封返回 object；普通内容返回 nullptr；
 // 以 {"_sp" 开头但 JSON 非法视为格式错误（抛异常）。
@@ -313,14 +313,15 @@ static json::value parse_sp(const std::string& content) {
 static void validate_sp(const json::object& sp) {
     std::string t = std::string(sp.at("_sp").as_string());
 
-    if (t == "js") {
+    // code 为纯代码节点：与 js 同字段同上限，前端仅原样展示不执行
+    if (t == "js" || t == "code") {
         if (!sp.contains("code") || !sp.at("code").is_string())
-            throw DnfsExp("前端代码不能为空", 400);
+            throw DnfsExp("代码内容不能为空", 400);
         std::string code = std::string(sp.at("code").as_string());
         if (code.empty() || code.find_first_not_of(" \t\r\n") == std::string::npos)
-            throw DnfsExp("前端代码不能为空", 400);
+            throw DnfsExp("代码内容不能为空", 400);
         if (code.size() > kSpMaxCode)
-            throw DnfsExp("前端代码过大（上限 512KB）", 400);
+            throw DnfsExp("代码内容过大（上限 512KB）", 400);
     } else if (t == "file") {
         if (!sp.contains("name") || !sp.at("name").is_string())
             throw DnfsExp("文件节点缺少文件名", 400);
@@ -390,7 +391,7 @@ static std::string sp_review_text(const std::string& title, const json::object& 
     }
 
     std::string t = std::string(sp.at("_sp").as_string());
-    if (t == "js") {
+    if (t == "js" || t == "code") {
         if (sp.contains("code") && sp.at("code").is_string()) {
             std::string code = std::string(sp.at("code").as_string());
             if (code.size() > kSpReviewCodePrefix) code = code.substr(0, kSpReviewCodePrefix);
