@@ -242,6 +242,50 @@ private:
 };
 
 //////////////////////////////////
+// Account Lockout (in-memory)
+// 账户级登录失败锁定：密码校验失败后锁定该账号一段时间，
+// 锁定期内的尝试直接拒绝（不续期、不查库不验密码）。
+//////////////////////////////////
+class AccountLockout {
+public:
+    bool is_locked(const std::string& user, int& remain_seconds) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto it = locks.find(user);
+        if (it == locks.end()) return false;
+        auto now = std::chrono::steady_clock::now();
+        if (now >= it->second) {
+            locks.erase(it);
+            return false;
+        }
+        auto remain = std::chrono::duration_cast<std::chrono::seconds>(it->second - now).count();
+        remain_seconds = remain > 0 ? static_cast<int>(remain) : 1;
+        return true;
+    }
+
+    void record_failure(const std::string& user, int lock_seconds = 60) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto now = std::chrono::steady_clock::now();
+        locks[user] = now + std::chrono::seconds(lock_seconds);
+
+        if (locks.size() > 10000) {
+            for (auto it = locks.begin(); it != locks.end(); ) {
+                if (now >= it->second) it = locks.erase(it);
+                else ++it;
+            }
+        }
+    }
+
+    void clear(const std::string& user) {
+        std::lock_guard<std::mutex> lock(mtx);
+        locks.erase(user);
+    }
+
+private:
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> locks;
+    std::mutex mtx;
+};
+
+//////////////////////////////////
 /* -------- 数据库异常\数据库操作失败 -------- */
 class DatabaseException: public ExceptionBase {
 public:
@@ -435,6 +479,7 @@ static std::string		_INSTANCE = "ca";		// --instance，注册中心用
 static std::string		_LOG_LEVEL = "info";		// --log-level，debug|info|warn|error
 //static std::unique_ptr<Sqlite3>			_SQLDB;
 static RateLimiter				_LOGIN_RATE;
+static AccountLockout			_LOGIN_LOCKOUT;		// 账户级登录失败锁定（失败后 60s）
 static RateLimiter				_REGISTER_RATE;
 static RateLimiter				_EMAIL_CODE_RATE;	// 发送邮箱验证码 IP 级限流
 static RateLimiter				_REFRESH_TOKEN_RATE;	// Token 刷新限流
@@ -1369,14 +1414,36 @@ http::response<http::string_body> handleLogin(
 		THROW_EX_CUSTOM(HttpException, 2002, "Bad_Request", 400, "/login");
 	}
 
-	// CAPTCHA verification 验证码（对接 captcha pymsg 服务，图形码 Token 一次性消费）
+	/* 账户级失败锁定：上次密码校验失败后 60s 内拒绝该账号的登录尝试
+	 * （不查库不验密码、不续期；用户不存在同样计入，行为统一防枚举） */
+	{
+		int wait = 0;
+		if (_LOGIN_LOCKOUT.is_locked(username, wait)) {
+			logs().warning("ca", "登录账户锁定命中", std::nullopt,
+				json::serialize(json::value{{"ip", client_ip}, {"username", username}, {"retry_after", wait}}));
+			res.result(http::status::too_many_requests);
+			res.set(http::field::content_type, "application/json");
+			res.set("Retry-After", std::to_string(wait));
+			res.body() = json::serialize(json::value{
+				{"success", false},
+				{"code", 2104},
+				{"message", "Account temporarily locked due to failed login. Please try again later."},
+				{"retry_after", wait}
+			});
+			res.prepare_payload();
+			return res;
+		}
+	}
+
+	// CAPTCHA 可选：同时提供 captcha_token/captcha_answer 才校验（错误仍拒绝），
+	// 缺省跳过——登录防暴力破解改由账户级失败锁定承担（注册/重置发码仍强制 CAPTCHA）
 	auto captcha_it = obj.find("captcha_token");
 	auto captcha_ans_it = obj.find("captcha_answer");
-	if (captcha_it == obj.end() || captcha_ans_it == obj.end())
-		THROW_EX_CUSTOM(HttpException, 2002, "Bad_Request", 400, "/login");
-	std::string ct = std::string(captcha_it->value().as_string());
-	std::string ca = std::string(captcha_ans_it->value().as_string());
-	if (!verify_captcha_remote(ct, ca)) THROW_EX_CUSTOM(HttpException, 2201, "Invalid CAPTCHA", 400, "/login");
+	if (captcha_it != obj.end() && captcha_ans_it != obj.end()) {
+		std::string ct = std::string(captcha_it->value().as_string());
+		std::string ca = std::string(captcha_ans_it->value().as_string());
+		if (!verify_captcha_remote(ct, ca)) THROW_EX_CUSTOM(HttpException, 2201, "Invalid CAPTCHA", 400, "/login");
+	}
 
 	std::string stored_hash = "";
 	bool account_active = true;
@@ -1450,10 +1517,15 @@ http::response<http::string_body> handleLogin(
 		PBKDF2Hasher::verify_password(password, dummy_hash);
 	}
 
-	if (!auth_ok) THROW_EX_CUSTOM(HttpException, 2101, "Invalid Username or Password", 401, "/login");
+	if (!auth_ok) {
+		_LOGIN_LOCKOUT.record_failure(username);
+		THROW_EX_CUSTOM(HttpException, 2101, "Invalid Username or Password", 401, "/login");
+	}
 
 	/* 停用账号拒绝登录（密码验证通过后才检查，避免泄露账号存在性） */
 	if (!account_active) THROW_EX_CUSTOM(HttpException, 2103, "Account has been disabled", 403, "/login");
+
+	_LOGIN_LOCKOUT.clear(username);
 
 	// Update last_login
 	//std::string sql_update = "UPDATE Users SET last_login=datetime('now','localtime') WHERE email=?;";

@@ -2,7 +2,7 @@
 认证/网关黑盒用户模拟测试（v2 — 目标 ca:8443，原 gateway 认证契约随 v0.9.0 迁至 ca）
 
 覆盖范围（P0，无需测试钩子）:
-  A. 输入校验与错误语义（v0.8.0 新契约：/login 强制 CAPTCHA、/register 强制 email_code）
+  A. 输入校验与错误语义（/login CAPTCHA 可选 + 账户级失败锁定、/register 强制 email_code）
   B. /whoami 与 /admin/verify（fail-closed 契约）
   C. /captcha/image 代理路由（captcha2 在线时）
   D. 反向代理与路径安全（路径遍历矩阵，含 URL 编码变体）
@@ -147,13 +147,13 @@ def run(url: str = None):
     err_bodies.append(body)
     assert_eq(status, 400, "登录-缺字段 (400) [A3: 当前500,待修复]", c)
 
-    # A6: 登录-缺 captcha 字段 → 400（v0.8.0 强制 CAPTCHA）
+    # A6: 登录-缺 captcha 字段 → 放行到密码校验（CAPTCHA 可选，随机凭据 401）
     status, body, _ = http_post(
         f"{gw}/login",
         {"username": _random_email(), "password": _strong_password()},
         headers={"X-Forwarded-For": random_xff()})
     err_bodies.append(body)
-    assert_eq(status, 400, "登录-缺captcha (400)", c)
+    assert_eq(status, 401, "登录-缺captcha放行 (401)", c)
 
     # A7: 登录-错误 captcha → 400（captcha 不可用 fail-closed 同为 400）
     status, body, _ = http_post(
@@ -163,6 +163,38 @@ def run(url: str = None):
         headers={"X-Forwarded-For": random_xff()})
     err_bodies.append(body)
     assert_eq(status, 400, "登录-错误captcha (400)", c)
+
+    # A7b: 账户级失败锁定 —— 错误密码 401 后，60s 内同账号再试 429（Retry-After），
+    # 换账号不受影响；锁定期间不查库不验密码（不续期）
+    xff = random_xff()
+    locked_user = _random_email()
+    status, body, _ = http_post(
+        f"{gw}/login",
+        {"username": locked_user, "password": _strong_password()},
+        headers={"X-Forwarded-For": xff})
+    err_bodies.append(body)
+    assert_eq(status, 401, "账户锁定-首次失败 (401)", c)
+
+    status, body, headers = http_post(
+        f"{gw}/login",
+        {"username": locked_user, "password": _strong_password()},
+        headers={"X-Forwarded-For": xff})
+    err_bodies.append(body)
+    assert_eq(status, 429, "账户锁定-锁定期重试 (429)", c)
+    retry_hdr = headers.get("Retry-After", headers.get("retry-after", ""))
+    assert_true(retry_hdr.isdigit() and 1 <= int(retry_hdr) <= 60,
+                "账户锁定-Retry-After(1~60)", c, f"Retry-After={retry_hdr}")
+    data = try_parse_json(body)
+    assert_true(data is not None and data.get("code") == 2104
+                and 1 <= data.get("retry_after", 0) <= 60,
+                "账户锁定-body(code=2104,retry_after)", c, f"body={body[:80]}")
+
+    status, body, _ = http_post(
+        f"{gw}/login",
+        {"username": _random_email(), "password": _strong_password()},
+        headers={"X-Forwarded-For": xff})
+    err_bodies.append(body)
+    assert_eq(status, 401, "账户锁定-换账号不受影响 (401)", c)
 
     # A8: 注册-空 JSON → 400（审计 A3：当前实现返回 500，修复前 FAIL）
     status, body, _ = http_post(
@@ -266,7 +298,7 @@ def run(url: str = None):
     # ==================================================================
     print("  [E] 速率限制")
 
-    # E1: 登录限流 5 次/5 分钟/IP —— 同 XFF 前 5 次 400，第 6 次 429
+    # E1: 登录限流 5 次/5 分钟/IP —— 同 XFF 前 5 次 401（免 captcha 走到密码校验），第 6 次 429
     xff = random_xff()
     results = []
     for _ in range(6):
@@ -276,8 +308,8 @@ def run(url: str = None):
             headers={"X-Forwarded-For": xff})
         results.append(status)
     err_bodies.append(body)
-    assert_true(all(s == 400 for s in results[:5]),
-                "限流-登录前5次放行(400)", c, f"results={results}")
+    assert_true(all(s == 401 for s in results[:5]),
+                "限流-登录前5次放行(401)", c, f"results={results}")
     assert_eq(results[5], 429, "限流-登录第6次 (429)", c)
 
     # E2: 限流桶隔离 —— 换 XFF 后不再 429（固化审计 A4：直连模式 XFF 客户端可控）
@@ -285,21 +317,21 @@ def run(url: str = None):
         f"{gw}/login",
         {"username": _random_email(), "password": _strong_password()},
         headers={"X-Forwarded-For": random_xff()})
-    assert_eq(status, 400, "限流-换XFF重置桶 (400≠429)", c)
+    assert_eq(status, 401, "限流-换XFF重置桶 (401≠429)", c)
 
-    # E3: 注册限流 3 次/10 分钟/IP —— 前 3 次 400，第 4 次 429
+    # E3: 注册限流 5 次/10 分钟/IP —— 前 5 次 400，第 6 次 429
     xff = random_xff()
     results = []
-    for _ in range(4):
+    for _ in range(6):
         status, body, _ = http_post(
             f"{gw}/register",
             {"username": _random_email(), "password": _strong_password()},
             headers={"X-Forwarded-For": xff})
         results.append(status)
     err_bodies.append(body)
-    assert_true(all(s == 400 for s in results[:3]),
-                "限流-注册前3次放行(400)", c, f"results={results}")
-    assert_eq(results[3], 429, "限流-注册第4次 (429)", c)
+    assert_true(all(s == 400 for s in results[:5]),
+                "限流-注册前5次放行(400)", c, f"results={results}")
+    assert_eq(results[5], 429, "限流-注册第6次 (429)", c)
 
     # E4: 发码限流 5 次/10 分钟/IP —— 缺 captcha 每次 400，第 6 次 429
     xff = random_xff()
