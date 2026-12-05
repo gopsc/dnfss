@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="DNFS 树状笔记开放 API 文档：ca 认证接口（登录/注册/Token 管理）与 dnfs2 笔记业务接口（节点增删改查）。">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fdf6ee">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1e1712">
+    <link rel="icon" href="favicon.ico">
+    <link rel="stylesheet" href="css/theme.css">
+    <title>API 文档 — DNFS 树状笔记</title>
+    <style>
+        body { padding: 2rem 1rem; }
+        .api-box { width: 100%; max-width: 860px; }
+        .api-head { margin-bottom: 1.5rem; }
+        .api-head .back { font-size: 0.85rem; color: var(--fg-secondary); text-decoration: none; }
+        .api-head .back:hover { color: var(--accent); }
+        .api-head h1 { margin: 0.6rem 0 0.4rem; font-size: 1.6rem; }
+        .api-head p { color: var(--fg-secondary); font-size: 0.9rem; line-height: 1.7; }
+        .api-toc {
+            display: flex; flex-wrap: wrap; gap: 0.5rem;
+            margin: 1rem 0 1.75rem;
+        }
+        .api-toc a {
+            font-size: 0.82rem; text-decoration: none;
+            color: var(--accent-dark); background: var(--accent-soft);
+            border: 1px solid var(--border-light);
+            padding: 0.3rem 0.8rem; border-radius: 999px;
+            transition: border-color 0.15s, background 0.15s;
+        }
+        .api-toc a:hover { border-color: var(--accent); }
+        .api-section { margin-bottom: 2.25rem; }
+        .api-section > h2 {
+            font-size: 1.2rem; padding-bottom: 0.5rem;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 1rem;
+        }
+        .api-section > p, .api-note {
+            font-size: 0.88rem; line-height: 1.8; color: var(--fg-secondary);
+        }
+        .endpoint {
+            background: var(--card);
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-md);
+            padding: 1.1rem 1.25rem;
+            margin-bottom: 1rem;
+            box-shadow: var(--shadow-sm);
+        }
+        .endpoint h3 {
+            display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem;
+            font-size: 1rem; margin-bottom: 0.5rem;
+        }
+        .endpoint h3 .path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.95rem; }
+        .endpoint h3 .auth {
+            margin-left: auto; font-size: 0.7rem; font-weight: 600;
+            padding: 0.15rem 0.55rem; border-radius: 999px;
+        }
+        .auth-yes { color: var(--error); background: var(--error-bg); }
+        .auth-opt { color: var(--warning); background: var(--accent-soft); }
+        .auth-no  { color: var(--success); background: var(--accent-soft); }
+        .method {
+            font-size: 0.7rem; font-weight: 700; letter-spacing: 0.03em;
+            padding: 0.18rem 0.5rem; border-radius: 6px;
+            color: #fff; background: var(--accent);
+        }
+        .method.get { background: var(--success); }
+        .endpoint > p { font-size: 0.86rem; line-height: 1.8; color: var(--fg-secondary); margin-bottom: 0.6rem; }
+        .endpoint h4 {
+            font-size: 0.8rem; font-weight: 700; color: var(--fg);
+            margin: 0.85rem 0 0.4rem;
+        }
+        .api-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+        .api-table th, .api-table td {
+            text-align: left; padding: 0.4rem 0.6rem;
+            border-bottom: 1px solid var(--border-light);
+            vertical-align: top; line-height: 1.6;
+        }
+        .api-table th { color: var(--fg-secondary); font-weight: 600; white-space: nowrap; }
+        .api-table td:first-child { white-space: nowrap; }
+        .api-table code { font-size: 0.85em; }
+        .endpoint pre, .api-section pre {
+            background: var(--bg);
+            border: 1px solid var(--border-light);
+            border-radius: var(--radius-sm);
+            padding: 0.7rem 0.9rem;
+            overflow-x: auto;
+            font-size: 0.78rem; line-height: 1.65;
+            margin: 0.3rem 0 0.2rem;
+        }
+        .endpoint pre code, .api-section pre code {
+            background: none; color: var(--fg); padding: 0;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        }
+        .err-list { margin: 0.2rem 0 0 1.1rem; font-size: 0.82rem; line-height: 1.8; color: var(--fg-secondary); }
+        .api-note {
+            background: var(--accent-soft);
+            border-left: 3px solid var(--accent);
+            border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+            padding: 0.6rem 0.9rem; margin: 0.75rem 0;
+        }
+        @media (max-width: 600px) {
+            .endpoint { padding: 0.9rem 0.85rem; }
+            .endpoint h3 .auth { margin-left: 0; }
+            .api-table th, .api-table td { padding: 0.35rem 0.4rem; }
+        }
+    </style>
+</head>
+<body>
+    <div class="api-box">
+        <header class="api-head">
+            <a class="back" href="index.html">&larr; 返回首页</a>
+            <h1>API 文档</h1>
+            <p>本站对外开放两类 HTTP API：<b>认证 API</b>（ca 中央认证服务，负责注册 / 登录 / Token 生命周期）与
+               <b>笔记业务 API</b>（dnfs2 树状笔记服务，负责节点增删改查）。所有接口均以本站同源地址访问。</p>
+            <nav class="api-toc" aria-label="目录">
+                <a href="#overview">接入概览</a>
+                <a href="#auth">认证 API</a>
+                <a href="#notes">笔记业务 API</a>
+                <a href="#sp">特殊节点</a>
+            </nav>
+        </header>
+
+        <!-- ===== 接入概览 ===== -->
+        <section id="overview" class="api-section">
+            <h2>接入概览</h2>
+            <p>请求统一经 <code>https://&lt;本站域名&gt;</code> 进入，内部链路为
+               WAF（TLS 终止 + 安全规则）→ ca（认证）→ gateway（转发）→ 业务服务。
+               除 <code>GET /captcha/image</code> 外，所有接口均为 <code>POST</code>，请求体为 JSON
+               （<code>Content-Type: application/json</code>），请求体上限 10MB。</p>
+
+            <h4 style="font-size:0.9rem;margin:1rem 0 0.4rem">鉴权方式</h4>
+            <p>登录成功后获得 Token（默认有效期 1 小时），两种携带方式任选：</p>
+            <ul class="err-list">
+                <li>请求头 <code>Authorization: Bearer &lt;token&gt;</code>；</li>
+                <li>浏览器环境下由登录时签发的 <code>q4_token</code> Cookie（HttpOnly + Secure + SameSite=Lax）自动携带。</li>
+            </ul>
+            <p style="margin-top:0.6rem">笔记<b>写接口</b>（add / update / delete）还必须携带请求头
+               <code>Target-Url: http://127.0.0.1:8006</code>，表示走受保护链路（服务端验签后注入身份）；
+               <b>读接口</b>（get_notes / get_note_content）不带该头，走公开链路，Token 可选——
+               携带时可看到自己的私有节点并获得 <code>can_operate</code> 标注。</p>
+
+            <h4 style="font-size:0.9rem;margin:1rem 0 0.4rem">响应约定</h4>
+            <ul class="err-list">
+                <li>认证 API：成功 <code>{"success": true, "data": {...}}</code>；失败 <code>{"success": false, "code": &lt;业务码&gt;, "message": "..."}</code>。</li>
+                <li>笔记 API：成功返回业务 JSON；失败 <code>{"error": "..."}</code>，以 HTTP 状态码区分（400 参数 / 401 未登录 / 403 无权限 / 404 不存在 / 5xx 服务故障）。</li>
+                <li>触发限流统一返回 <code>429</code>，附 <code>Retry-After</code> 响应头（剩余等待秒数）。</li>
+            </ul>
+        </section>
+
+        <!-- ===== 认证 API ===== -->
+        <section id="auth" class="api-section">
+            <h2>认证 API（ca）</h2>
+
+            <div class="endpoint">
+                <h3><span class="method get">GET</span><span class="path">/captcha/image</span><span class="auth auth-no">无需登录</span></h3>
+                <p>获取图形验证码。响应体为 PNG 图片，答案 Token 在响应头 <code>X-Captcha-Token</code>
+                   （64 位 hex，一次性消费）。响应 <code>Cache-Control: no-store</code>。</p>
+                <ul class="err-list">
+                    <li><code>429</code> — 限流 10 次 / 分钟 / IP。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/login</span><span class="auth auth-no">无需登录</span></h3>
+                <p>账号密码登录，成功签发 RSA 签名 Token。</p>
+                <h4>请求参数</h4>
+                <table class="api-table">
+                    <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+                    <tr><td><code>username</code></td><td>string</td><td>必填，注册邮箱</td></tr>
+                    <tr><td><code>password</code></td><td>string</td><td>必填</td></tr>
+                    <tr><td><code>captcha_token</code></td><td>string</td><td>可选，与 <code>captcha_answer</code> 成对提供才校验</td></tr>
+                    <tr><td><code>captcha_answer</code></td><td>string</td><td>可选，图形验证码答案</td></tr>
+                </table>
+                <h4>请求示例</h4>
+                <pre><code>POST /login
+Content-Type: application/json
+
+{"username": "user@example.com", "password": "P@ssw0rd"}</code></pre>
+                <h4>成功响应（200）</h4>
+                <pre><code>{"success": true, "data": {"token": "&lt;base64_payload&gt;_&lt;rsa_sign&gt;"}}</code></pre>
+                <p>同时签发 <code>q4_token</code> Cookie（比 Token 长寿，覆盖刷新宽限期）。Token 默认有效期 1 小时。</p>
+                <h4>错误</h4>
+                <ul class="err-list">
+                    <li><code>400</code> — 参数缺失 / CAPTCHA 错误。</li>
+                    <li><code>401</code> — 账号或密码错误（对不存在用户同样返回 401，防枚举）。</li>
+                    <li><code>429</code> — IP 限流 5 次 / 5 分钟（code 2001）；或账户级失败锁定：上次密码校验失败后 60 秒内同账号再试（code 2104，body 含 <code>retry_after</code>）。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/register/send_code</span><span class="auth auth-no">无需登录</span></h3>
+                <p>发送注册邮箱验证码（6 位数字，10 分钟有效，一次性消费）。需提供
+                   <code>email</code> 与图形验证码 <code>captcha_token</code> / <code>captcha_answer</code>。</p>
+                <ul class="err-list">
+                    <li><code>429</code> — IP 级 5 次 / 10 分钟；邮箱级 3 次 / 小时、10 次 / 天。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/register</span><span class="auth auth-no">无需登录</span></h3>
+                <p>注册新账号。用户名即邮箱，注册成功后可用该邮箱登录。</p>
+                <h4>请求参数</h4>
+                <table class="api-table">
+                    <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+                    <tr><td><code>username</code></td><td>string</td><td>必填，合法邮箱格式</td></tr>
+                    <tr><td><code>password</code></td><td>string</td><td>必填，至少 8 字符，大写 / 小写 / 数字 / 特殊字符至少含 3 类</td></tr>
+                    <tr><td><code>email_code</code></td><td>string</td><td>必填，邮箱验证码（先调 <code>/register/send_code</code>）</td></tr>
+                    <tr><td><code>captcha_token</code> / <code>captcha_answer</code></td><td>string</td><td>可选，成对提供才校验</td></tr>
+                </table>
+                <h4>错误</h4>
+                <ul class="err-list">
+                    <li><code>400</code> — 参数缺失 / 邮箱格式非法 / 邮箱验证码错误或过期。</li>
+                    <li><code>401</code> — 密码强度不足。</li>
+                    <li><code>429</code> — 注册限流 5 次 / 10 分钟 / IP（code 3001）。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/whoami</span><span class="auth auth-opt">Token 可选</span></h3>
+                <p>查询当前登录身份，恒返回 <code>200</code>。请求体可为空对象 <code>{}</code>。</p>
+                <h4>响应示例</h4>
+                <pre><code>// 未登录
+{"login": false}
+
+// 已登录
+{"login": true, "user": "user@example.com", "is_admin": false,
+ "iat": 1764900000, "created_at": "2026-12-05 10:00:00", "keep_time": 3600}</code></pre>
+                <div class="api-note">时间戳为服务器<b>本地时间</b>（无时区后缀），客户端须按本地时间解析，不得按 UTC 解释。
+                   前端可据 <code>iat + keep_time</code> 估算 Token 过期时间。</div>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/refresh_token</span><span class="auth auth-yes">需 Token</span></h3>
+                <p>在刷新宽限期内（签发时间 + 有效期 × 2）换发新 Token，旧 Token 随即吊销。
+                   累计刷新超过上限（默认 10 次）后须重新登录。Token 过期后宽限期内仍可凭
+                   <code>q4_token</code> Cookie 刷新。</p>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/logout</span><span class="auth auth-yes">需 Token</span></h3>
+                <p>吊销当前 Token 并清除 <code>q4_token</code> Cookie。</p>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/reset/send_code</span><span class="auth auth-no">无需登录</span></h3>
+                <p>发送找回密码邮箱验证码，参数与限流同 <code>/register/send_code</code>
+                   （<code>email</code> + 图形验证码）。</p>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/reset_password</span><span class="auth auth-no">无需登录</span></h3>
+                <p>重置密码。参数：<code>username</code>（邮箱）、<code>password</code>（新密码，强度要求同注册）、
+                   <code>email_code</code>（必填）、图形验证码（可选成对）。
+                   为防账号枚举，无论邮箱是否注册均返回成功；重置成功后该账号<b>全端 Token 立即吊销</b>，需重新登录。</p>
+            </div>
+        </section>
+
+        <!-- ===== 笔记业务 API ===== -->
+        <section id="notes" class="api-section">
+            <h2>笔记业务 API（dnfs2）</h2>
+            <p>笔记以树状结构组织：每个节点有唯一整数 <code>id</code> 与父节点 <code>pid</code>，
+               <code>pid = 0</code> 表示虚拟根。节点带两个权限标志：</p>
+            <ul class="err-list">
+                <li><code>is_public</code> — 1 公开（任何人可见）；0 私有（仅拥有者 / 管理员可见）。</li>
+                <li><code>everyone_editable</code> — 1 任何登录用户可在该节点下添加子节点；0 仅拥有者 / 管理员。</li>
+            </ul>
+            <p style="margin-top:0.6rem">编辑 / 删除始终仅限节点拥有者或管理员；根节点下仅管理员可添加子节点。
+               新增与更新内容经 AI 审核，审核不通过或服务不可用时拒绝写入。</p>
+
+            <div class="endpoint" style="margin-top:1rem">
+                <h3><span class="method">POST</span><span class="path">/get_notes</span><span class="auth auth-opt">Token 可选</span></h3>
+                <p>获取某节点的子节点<b>元数据</b>列表（不含 <code>content</code>，内容经
+                   <code>/get_note_content</code> 按 id 单独拉取）。他人的私有节点自动过滤。</p>
+                <h4>请求参数</h4>
+                <table class="api-table">
+                    <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+                    <tr><td><code>pid</code></td><td>int</td><td>可选，父节点 id，缺省 0（根）；不可为负</td></tr>
+                    <tr><td><code>noread</code></td><td>bool</td><td>可选，true 时不计入浏览数（用于样式继承等静默查询）</td></tr>
+                    <tr><td><code>page</code></td><td>int</td><td>可选，页码 ≥ 1，缺省 1；超出总页数时钳制到末页</td></tr>
+                    <tr><td><code>page_size</code></td><td>int</td><td>可选，每页 1–100 条，缺省 10</td></tr>
+                </table>
+                <p style="margin-top:0.5rem">携带 <code>page</code> / <code>page_size</code> 任一即进入分页模式；均缺省时返回裸数组（兼容旧客户端）。</p>
+                <h4>响应示例（分页模式）</h4>
+                <pre><code>{
+  "items": [
+    {"id": 42, "pid": 1, "owner": "user@example.com",
+     "title": "示例节点", "created_at": "2026-12-05 10:00:00",
+     "updated_at": "2026-12-05 10:00:00", "views": 7,
+     "is_public": 1, "everyone_editable": 0,
+     "can_operate": true, "child_count": 3, "sp_type": null}
+  ],
+  "total": 25, "page": 1, "page_size": 10, "total_pages": 3
+}</code></pre>
+                <p>列表项附加字段：<code>can_operate</code>（当前用户可否编辑 / 删除）、
+                   <code>child_count</code>（子节点数）、<code>sp_type</code>
+                   （特殊节点类型 <code>js|code|file|style|theme</code>，普通文本为 <code>null</code>，见<a href="#sp" style="color:var(--accent-dark)">特殊节点</a>）。</p>
+                <h4>错误</h4>
+                <ul class="err-list">
+                    <li><code>400</code> — 参数类型 / 取值非法。</li>
+                    <li><code>403</code> — 打开他人私有节点。</li>
+                    <li><code>404</code> — 父节点不存在。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/get_note_content</span><span class="auth auth-opt">Token 可选</span></h3>
+                <p>按 id 拉取单节点内容。不计浏览数。私有节点仅拥有者 / 管理员可读。</p>
+                <h4>请求 / 响应示例</h4>
+                <pre><code>// 请求
+{"id": 42}
+
+// 响应 200
+{"id": 42, "content": "节点正文（Markdown 文本或特殊节点信封）"}</code></pre>
+                <h4>错误</h4>
+                <ul class="err-list">
+                    <li><code>400</code> — id 缺失 / 非正整数。</li>
+                    <li><code>403</code> — 无权读取私有节点。</li>
+                    <li><code>404</code> — 节点不存在。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/add_note</span><span class="auth auth-yes">需 Token + Target-Url</span></h3>
+                <p>在 <code>pid</code> 下添加子节点。根节点（pid=0）仅管理员；非根需父节点对当前用户可见，
+                   且满足 管理员 / 父节点拥有者 / <code>everyone_editable</code> 之一。内容经 AI 审核后写入。</p>
+                <h4>请求参数</h4>
+                <table class="api-table">
+                    <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+                    <tr><td><code>pid</code></td><td>int</td><td>必填，父节点 id ≥ 0</td></tr>
+                    <tr><td><code>title</code></td><td>string</td><td>必填，非空</td></tr>
+                    <tr><td><code>content</code></td><td>string</td><td>必填，非空；Markdown 文本或特殊节点信封</td></tr>
+                    <tr><td><code>is_public</code></td><td>bool / 0|1</td><td>可选，缺省 1（公开）</td></tr>
+                    <tr><td><code>everyone_editable</code></td><td>bool / 0|1</td><td>可选，缺省 0（禁止他人添加子节点）</td></tr>
+                </table>
+                <h4>请求示例</h4>
+                <pre><code>POST /add_note
+Authorization: Bearer &lt;token&gt;
+Target-Url: http://127.0.0.1:8006
+Content-Type: application/json
+
+{"pid": 1, "title": "新笔记", "content": "# Hello\n正文内容", "is_public": 1}</code></pre>
+                <h4>成功响应（200）</h4>
+                <pre><code>{"success": true}</code></pre>
+                <h4>错误</h4>
+                <ul class="err-list">
+                    <li><code>400</code> — 参数非法 / 父节点不存在 / 内容审核不通过 / 特殊节点格式非法。</li>
+                    <li><code>401</code> — 未登录或 Token 无效。</li>
+                    <li><code>403</code> — 无添加权限（根节点非管理员 / 父节点不可见 / 未开放他人添加 / 特殊节点发布权限不足）。</li>
+                    <li><code>503</code> — 认证服务暂时不可用。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/delete_note</span><span class="auth auth-yes">需 Token + Target-Url</span></h3>
+                <p>删除节点。仅拥有者 / 管理员；<b>存在子节点时拒绝删除</b>（须先清空子树）。</p>
+                <h4>请求 / 响应示例</h4>
+                <pre><code>// 请求
+{"id": 42}
+
+// 成功 200
+{"success": true}</code></pre>
+                <h4>错误</h4>
+                <ul class="err-list">
+                    <li><code>400</code> — id 非法 / 节点存在子节点（<code>this node has a child</code>）。</li>
+                    <li><code>401</code> — 未登录。</li>
+                    <li><code>403</code> — 非拥有者且非管理员。</li>
+                    <li><code>404</code> — 节点不存在。</li>
+                </ul>
+            </div>
+
+            <div class="endpoint">
+                <h3><span class="method">POST</span><span class="path">/update_note</span><span class="auth auth-yes">需 Token + Target-Url</span></h3>
+                <p>更新节点内容，或同时移动节点（改变 <code>pid</code>）。仅拥有者 / 管理员；内容经 AI 审核。
+                   移动时对新父节点按 add_note 同口径校验添加权限，并拒绝移入自身或自身子树（防成环）。</p>
+                <h4>请求参数</h4>
+                <table class="api-table">
+                    <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+                    <tr><td><code>id</code></td><td>int</td><td>必填，目标节点 id &gt; 0</td></tr>
+                    <tr><td><code>pid</code></td><td>int</td><td>必填，父节点 id ≥ 0；与原值不同即触发移动校验</td></tr>
+                    <tr><td><code>title</code></td><td>string</td><td>必填，非空</td></tr>
+                    <tr><td><code>content</code></td><td>string</td><td>必填，非空</td></tr>
+                    <tr><td><code>is_public</code> / <code>everyone_editable</code></td><td>bool / 0|1</td><td>可选，<b>仅显式携带时更新</b>，缺省保留原值（纯移动不会重置权限）</td></tr>
+                </table>
+                <h4>成功响应（200）</h4>
+                <pre><code>{"success": true}</code></pre>
+                <h4>错误</h4>
+                <ul class="err-list">
+                    <li><code>400</code> — 参数非法 / 新父节点不存在 / 移入自身子树 / 审核不通过。</li>
+                    <li><code>401</code> — 未登录。</li>
+                    <li><code>403</code> — 非拥有者且非管理员 / 目标节点未开放添加。</li>
+                    <li><code>404</code> — 节点不存在。</li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- ===== 特殊节点 ===== -->
+        <section id="sp" class="api-section">
+            <h2>特殊节点</h2>
+            <p>content 以 <code>{"_sp": ...}</code> 信封开头的节点为特殊节点，服务端按类型校验格式与大小。
+               发布权限：仅<b>父节点拥有者或管理员</b>（根层仅管理员）。送审时自动剔除 base64 负载。</p>
+            <table class="api-table" style="margin-top:0.75rem">
+                <tr><th>类型</th><th>载荷字段</th><th>限制</th></tr>
+                <tr><td><code>js</code></td><td><code>code</code>（前端脚本）</td><td>非空，≤ 512KB</td></tr>
+                <tr><td><code>code</code></td><td><code>code</code>（纯代码，仅展示不执行）</td><td>非空，≤ 2MB</td></tr>
+                <tr><td><code>file</code></td><td><code>name</code> + <code>data</code>（base64）</td><td>文件名 ≤ 255 字符；数据 ≤ 约 2.6MB</td></tr>
+                <tr><td><code>style</code></td><td><code>css</code></td><td>非空，≤ 256KB</td></tr>
+                <tr><td><code>theme</code></td><td><code>vars</code>（CSS 变量对象）</td><td>≤ 64 条；键须 <code>--</code> 前缀 + 字母数字 <code>-_</code>；值 ≤ 256 字符且禁含 <code>{}&lt;&gt;</code></td></tr>
+            </table>
+            <h4 style="font-size:0.9rem;margin:1rem 0 0.4rem">信封示例</h4>
+            <pre><code>{"_sp": "file", "name": "photo.png", "data": "iVBORw0KGgo...", "note": "可选的文字说明"}
+
+{"_sp": "theme", "vars": {"--bg": "#fdf6ee", "--accent": "#e8853a"}}</code></pre>
+            <div class="api-note">所有特殊节点均可选携带 <code>note</code> 字段作为文字说明。
+               以 <code>{"_sp"</code> 开头但 JSON 非法的内容会被拒绝（400）；
+               get_notes 列表中 <code>sp_type</code> 标注类型，前端据此决定渲染方式。</div>
+        </section>
+    </div>
+
+    <footer class="footer">
+        <a href="index.html">返回首页</a> ·
+        <a href="LICENSE.html">用户使用条例</a> ·
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2024107064号-2</a>
+    </footer>
+</body>
+</html>
