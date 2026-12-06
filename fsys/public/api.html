@@ -259,7 +259,8 @@ Content-Type: application/json
         <section id="notes" class="api-section">
             <h2>笔记业务 API（dnfs2）</h2>
             <p>笔记以树状结构组织：每个节点有唯一整数 <code>id</code> 与父节点 <code>pid</code>，
-               <code>pid = 0</code> 表示虚拟根。节点带两个权限标志：</p>
+               <code>pid = 0</code> 表示虚拟根。节点编号在笔记页卡片的作者 / 时间行末尾展示（形如 <code>#42</code>），
+               可直接用于下列接口。节点带两个权限标志：</p>
             <ul class="err-list">
                 <li><code>is_public</code> — 1 公开（任何人可见）；0 私有（仅拥有者 / 管理员可见）。</li>
                 <li><code>everyone_editable</code> — 1 任何登录用户可在该节点下添加子节点；0 仅拥有者 / 管理员。</li>

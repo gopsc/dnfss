@@ -124,6 +124,18 @@ body::after {
     border: 1px solid var(--border);
 }
 
+.node-id {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.7em;
+    font-weight: normal;
+    color: var(--muted);
+    background: var(--card-hover);
+    border: 1px solid var(--border-light);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 /* ===== 编辑卡按钮：提交渐变 / 重置柔色 / 删除警示 ===== */
 #input-note-submit {
     background: linear-gradient(135deg, var(--accent) 0%, var(--accent-dark) 100%);

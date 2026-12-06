@@ -1587,6 +1587,11 @@ function renderCards(list) {
 			time_span.textContent = ' · ' + item.updated_at.substring(0, 16);
 		}
 		wrt_div.appendChild(time_span);
+		let nid_tag = document.createElement('span');
+		nid_tag.className = 'node-id';
+		nid_tag.textContent = '#' + item.id;
+		nid_tag.title = '节点 ID（API 调用用）';
+		wrt_div.appendChild(nid_tag);
 		// 互动统计：眼睛=观看数（后端 views 列）、爱心=点赞、转发=子节点数（后端 child_count）。
 		// views / child_count 由 dnfs2 get_notes 返回；like_count 后端暂无字段，缺省显示 0。
 		let sts_div = document.createElement('div');
