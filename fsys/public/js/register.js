@@ -68,6 +68,26 @@ function startResendCooldown(seconds) {
 	}, 1000);
 }
 
+// 注册提交命中 429 限流：按服务端 Retry-After 倒计时禁用提交按钮
+let submitCooldownTimer = null;
+function startSubmitCooldown(seconds) {
+	clearInterval(submitCooldownTimer);
+	let remain = seconds;
+	submitButton.disabled = true;
+	submitButton.value = `${remain}s 后重试`;
+	submitCooldownTimer = setInterval(function () {
+		remain -= 1;
+		if (remain <= 0) {
+			clearInterval(submitCooldownTimer);
+			submitCooldownTimer = null;
+			submitButton.disabled = false;
+			submitButton.value = '提交';
+		} else {
+			submitButton.value = `${remain}s 后重试`;
+		}
+	}, 1000);
+}
+
 form.addEventListener('reset', function () {
 	clearTipStyle();
 	codeTarget = '';
@@ -98,7 +118,7 @@ function checkEmail() {
 }
 
 function checkPassword() {
-	const result = FormValidators.password(passwordInput.value, 6);
+	const result = FormValidators.passwordPolicy(passwordInput.value);
 	pwdTip.innerHTML = '';
 	pwdTip.classList.remove('tip-red', 'tip-yellow', 'tip-green');
 
@@ -208,7 +228,7 @@ getCodeButton.addEventListener('click', async function () {
 		if (window.WafTip && WafTip.isBlocked(res, responseText)) throw new Error(WafTip.MESSAGE);
 		let result;
 		try { result = JSON.parse(responseText); } catch { throw new Error('服务器响应格式异常'); }
-		if (!res.ok || !result.success) throw new Error(result.message || '验证码发送失败');
+		if (!res.ok || !result.success) throw new Error(ApiErrors.zh(result, res.status, '验证码发送失败'));
 
 		codeTarget = email;
 		codeInput.value = '';
@@ -266,8 +286,14 @@ form.addEventListener('submit', async function (e) {
 			throw new Error('服务器响应格式异常，请稍后重试');
 		}
 
+		if (res.status === 429) {
+			const wait = parseInt(res.headers.get('Retry-After'), 10) || result.retry_after || 60;
+			startSubmitCooldown(wait);
+			throw new Error(`注册请求过于频繁，请 ${wait} 秒后再试`);
+		}
+
 		if (!res.ok) {
-			throw new Error(result.message || `注册失败（HTTP ${res.status}）`);
+			throw new Error(ApiErrors.zh(result, res.status, `注册失败（HTTP ${res.status}）`));
 		}
 
 		if (result.success) {
@@ -278,12 +304,12 @@ form.addEventListener('submit', async function (e) {
 			return;
 		}
 
-		alert(result.message || '注册失败');
+		alert(ApiErrors.zh(result, res.status, '注册失败'));
 
 	} catch (err) {
 		console.error('注册请求异常：', err);
 		alert(err.message || '接口请求失败，请检查后端服务是否启动');
 	} finally {
-		submitButton.disabled = false;
+		if (!submitCooldownTimer) submitButton.disabled = false;
 	}
 });

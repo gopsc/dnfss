@@ -1,38 +1,206 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+    <title>用户管理</title>
     <link rel="icon" href="data:;base64,=">
+    <link rel="stylesheet" href="../../css/theme.css">
     <link rel="stylesheet" href="user.css">
 </head>
 
 <body>
-    <div class="top-bar-con">
-        <button class="addUserBtn" onclick="addUser()">添加用户</button>
-        <button class="flushBtn" onclick="flush()">刷新</button>
+    <div class="filter-bar">
+        <select id="f-status" aria-label="状态">
+            <option value="">全部状态</option>
+            <option value="active">正常</option>
+            <option value="disabled">已停用</option>
+        </select>
+        <input id="f-keyword" type="text" placeholder="用户名..." maxlength="64" autocomplete="off">
+        <button id="f-query" class="queryBtn">查询</button>
     </div>
 
-    <p>用户列表需 mgmt Flask 后端 API 提供，静态页面不展示。</p>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>用户名</th>
+                    <th>状态</th>
+                    <th>注册时间</th>
+                    <th>最后登录</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody id="tBody"></tbody>
+        </table>
+    </div>
+    <div id="statusText"></div>
+
+    <div class="pager">
+        <button id="prevBtn" class="pageBtn">上一页</button>
+        <span id="pageInfo">第 1 页</span>
+        <button id="nextBtn" class="pageBtn">下一页</button>
+    </div>
 
     <script>
-        function addUser() {
-            alert("注意：这是静态页面 - 添加用户需要后端 API 支持，请通过 mgmt Flask 后端访问");
+        // core 用户管理接口经 gateway 代理（Target-Url 指向 core:5200）
+        const CORE_TARGET = "http://127.0.0.1:5200";
+        const PAGE_SIZE = 20;
+        let current_page = 1;
+        let has_next = false;
+        let loading = false;
+
+        function handleUnauthorized(res) {
+            if (res.status === 401) {
+                alert("未授权或管理员 Token 已失效，请重新登录");
+                setTimeout(() => { window.location.href = "../index.html"; }, 800);
+                return true;
+            }
+            return false;
         }
 
-        function changePasswd(id) {
-            alert("注意：这是静态页面 - 修改密码需要后端 API 支持，请通过 mgmt Flask 后端访问");
+        async function loadUsers(page) {
+            if (loading) return;
+            loading = true;
+            const status = document.getElementById("statusText");
+            status.innerText = "加载中...";
+            try {
+                const body = { page: page, page_size: PAGE_SIZE };
+                const st = document.getElementById("f-status").value;
+                const keyword = document.getElementById("f-keyword").value.trim();
+                if (st) body.status = st;
+                if (keyword) body.keyword = keyword;
+
+                const res = await fetch('/users', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Target-Url': CORE_TARGET
+                    },
+                    body: JSON.stringify(body)
+                });
+                if (handleUnauthorized(res)) return;
+                const result = await res.json();
+                if (!res.ok || !result.success) {
+                    throw new Error(result.message || '查询失败 (HTTP ' + res.status + ')');
+                }
+                current_page = result.data.page;
+                has_next = result.data.has_next;
+                renderUsers(result.data.items || []);
+                status.innerText = "";
+            } catch (err) {
+                status.innerText = err.message || '加载用户失败';
+            } finally {
+                loading = false;
+                updatePager();
+            }
         }
 
-        function deleteUser(id) {
-            alert("注意：这是静态页面 - 删除用户需要后端 API 支持，请通过 mgmt Flask 后端访问");
+        /* db 时间为 UTC（"YYYY-MM-DD HH:MM:SS" 或 ISO），统一转本地显示 */
+        function fmtTime(s) {
+            if (!s) return "-";
+            let iso = String(s);
+            if (!iso.includes('T')) iso = iso.replace(' ', 'T') + 'Z';
+            const d = new Date(iso);
+            return isNaN(d.getTime()) ? String(s)
+                : d.toLocaleString('zh-CN', { hour12: false });
         }
 
-        function flush() {
-            window.location.reload()
+        /* 全部走 textContent 渲染：用户名是用户输入，防 XSS */
+        function renderUsers(items) {
+            const tbody = document.getElementById("tBody");
+            tbody.innerHTML = "";
+            if (items.length === 0) {
+                const tr = document.createElement("tr");
+                const td = document.createElement("td");
+                td.colSpan = 6;
+                td.className = "empty-cell";
+                td.innerText = "暂无用户";
+                tr.appendChild(td);
+                tbody.appendChild(tr);
+                return;
+            }
+            for (const item of items) {
+                const tr = document.createElement("tr");
+                const active = item.is_active === true || item.is_active === 1;
+
+                const tdId = document.createElement("td");
+                tdId.innerText = item.id;
+
+                const tdName = document.createElement("td");
+                tdName.className = "name-cell";
+                tdName.innerText = item.username || "-";
+
+                const tdStatus = document.createElement("td");
+                const badge = document.createElement("span");
+                badge.className = "status-badge " + (active ? "status-active" : "status-disabled");
+                badge.innerText = active ? "正常" : "已停用";
+                tdStatus.appendChild(badge);
+
+                const tdCreate = document.createElement("td");
+                tdCreate.className = "ts-cell";
+                tdCreate.innerText = fmtTime(item.create_at);
+
+                const tdLogin = document.createElement("td");
+                tdLogin.className = "ts-cell";
+                tdLogin.innerText = fmtTime(item.last_login);
+
+                const tdAct = document.createElement("td");
+                const btn = document.createElement("button");
+                btn.className = "actBtn " + (active ? "act-disable" : "act-enable");
+                btn.innerText = active ? "停用" : "启用";
+                btn.addEventListener("click", () => setActive(item, !active));
+                tdAct.appendChild(btn);
+
+                tr.append(tdId, tdName, tdStatus, tdCreate, tdLogin, tdAct);
+                tbody.appendChild(tr);
+            }
         }
+
+        async function setActive(item, active) {
+            if (!active && !confirm("确定停用用户 " + item.username + " ？\n停用后该账号将无法登录或刷新令牌。"))
+                return;
+            const status = document.getElementById("statusText");
+            try {
+                const res = await fetch('/users/set_active', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Target-Url': CORE_TARGET
+                    },
+                    body: JSON.stringify({ id: item.id, is_active: active })
+                });
+                if (handleUnauthorized(res)) return;
+                const result = await res.json();
+                if (!res.ok || !result.success) {
+                    throw new Error(result.message || '操作失败 (HTTP ' + res.status + ')');
+                }
+                loadUsers(current_page);
+            } catch (err) {
+                status.innerText = err.message || '操作失败';
+            }
+        }
+
+        function updatePager() {
+            document.getElementById("pageInfo").innerText = "第 " + current_page + " 页";
+            document.getElementById("prevBtn").disabled = current_page <= 1;
+            document.getElementById("nextBtn").disabled = !has_next;
+        }
+
+        document.getElementById("f-query").addEventListener("click", () => loadUsers(1));
+        document.getElementById("f-keyword").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") loadUsers(1);
+        });
+        document.getElementById("prevBtn").addEventListener("click", () => {
+            if (current_page > 1) loadUsers(current_page - 1);
+        });
+        document.getElementById("nextBtn").addEventListener("click", () => {
+            if (has_next) loadUsers(current_page + 1);
+        });
+
+        window.onload = () => loadUsers(1);
     </script>
 </body>
 

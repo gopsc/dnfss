@@ -167,6 +167,9 @@ private:
 
     std::shared_ptr<Listener> listener_;
     std::vector<std::thread> worker_threads_;
+    /* stop() 可能由外部线程与析构（工作线程 ClearEvent）并发调用；
+     * 无锁时析构会在外部 stop() 尚未 join 完时销毁 joinable 线程 → std::terminate */
+    std::mutex stop_mtx_;
 
     std::vector<RouteEntry> get_handlers_;
     std::vector<RouteEntry> post_handlers_;

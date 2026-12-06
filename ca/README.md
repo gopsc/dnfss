@@ -24,7 +24,7 @@ UniServe Framework 的中央认证服务（Central Auth），C++20 实现，v1.0
 - **WebSocket 反向代理（仅管理员）**：`--ws-proxy-routes` 配置的路径在 HTTP Upgrade 握手时校验 Token（`is_admin=true`），通过后透明桥接到后端 ws:// 或 wss:// 服务。
 - **CAPTCHA 代理**：`GET /captcha/image` 代理 captcha2 签发图形验证码（PNG + `X-Captcha-Token` 响应头，10 次/分钟/IP，禁缓存）。
 - **邮箱验证码**：`/register/send_code`、`/reset/send_code` 发送 6 位验证码邮件（10 分钟有效）；`/reset_password` 重置密码（防枚举恒成功 + 改密后版本号吊销全端 Token）。
-- **速率限制**：登录 5 次/5 分钟、注册 3 次/10 分钟、发验证码 5 次/10 分钟（IP 级）+ 3 次/小时/10 次/天（邮箱级），按 `X-Forwarded-For` 客户端 IP 计数（由 WAF 注入），超限一律返回 429。
+- **速率限制**：登录 5 次/5 分钟、注册 5 次/10 分钟、发验证码 5 次/10 分钟（IP 级）+ 3 次/小时/10 次/天（邮箱级），按 `X-Forwarded-For` 客户端 IP 计数（由 WAF 注入），超限一律返回 429。
 - **OPTIONS 预检**：由 libhttp 处理，`Access-Control-Allow-Origin` 反射请求的 Origin 头（见 [`ca_SECURITY_AUDIT.md`](../docs/security/ca_SECURITY_AUDIT.md) P2-3）。
 
 ## 身份头契约（strip-then-set）
@@ -47,7 +47,8 @@ gateway 侧仅做**存在性不变量**检查（显式 `Target-Url` 请求必须
 | Token 吊销 | 双轨纯内存：jti 黑名单（5000 条阈值清理）+ 用户版本号（改密全端吊销） |
 | 常数时间比较 | PBKDF2 验证用 `diff |= hash[i] ^ expected[i]` 防 timing attack |
 | 防用户枚举 | 登录对不存在用户执行 dummy PBKDF2 拉平时序；重置密码恒返回成功 |
-| CAPTCHA | 统一走 captcha2 远端校验（Token 一次性消费）；`/login` 强制 |
+| CAPTCHA | 统一走 captcha2 远端校验（Token 一次性消费）；`/login` 可选（同时提供两字段才校验），注册/重置发码强制 |
+| 账户级失败锁定 | 登录密码校验失败（含用户不存在）后锁定该账号 60 秒，锁定期内尝试直接 429（不续期、不查库不验密码），成功登录清除 |
 | TLS 可选 | 缺省（不传 `--tls`）纯 HTTP（配合 WAF），`--tls` 时用 `full_chain.crt` / `server.key` |
 | 下游容错 | pymsg 客户端 `retry_on_refused`：db 未就绪时阻塞等待；日志客户端 fail-safe 静默丢弃 |
 
@@ -63,13 +64,15 @@ gateway 侧仅做**存在性不变量**检查（显式 `Target-Url` 请求必须
 {
   "username": "user@example.com",
   "password": "P@ssw0rd",
-  "captcha_token": "a1b2c3d4...",
-  "captcha_answer": "Ab3xy"
+  "captcha_token": "a1b2c3d4...（可选）",
+  "captcha_answer": "Ab3xy（可选）"
 }
 ```
 
-成功：`{"success": true, "data": {"token": "<base64_payload>_<rsa_sign>"}}`，同时签发 `HttpOnly + Secure + SameSite=Lax` 的 `q4_token` Cookie。
-错误码：`400`（参数/CAPTCHA 错误）、`401`（账号/密码错）、`429`（限流）。
+CAPTCHA 可选：`captcha_token` 与 `captcha_answer` 同时提供才校验（错误仍 400），缺省跳过；防暴力破解由账户级失败锁定承担。
+
+成功：`{"success": true, "data": {"token": "<base64_payload>_<rsa_sign>"}}`，同时签发 `HttpOnly + Secure + SameSite=Lax` 的 `q4_token` Cookie（`Max-Age = keep_time × refresh_grace_multiplier`，比 Token 长寿，保证 Token 过期后宽限期内仍可携带 Cookie 刷新）。
+错误码：`400`（参数/CAPTCHA 错误）、`401`（账号/密码错）、`429`（IP 限流 5 次/5 分钟；或账户级失败锁定——上次密码校验失败后 60 秒内同账号再试，响应带 `Retry-After` 头与 body `{success:false, code:2104, retry_after:<剩余秒>}`）。
 
 ### `POST /register` / `POST /register/send_code` / `POST /reset/send_code` / `POST /reset_password`
 
@@ -79,7 +82,7 @@ gateway 侧仅做**存在性不变量**检查（显式 `Target-Url` 请求必须
 
 - `/logout`：吊销当前 Token 的 jti 并清除 Cookie。
 - `/refresh_token`：宽限期（iat + keep_time × refresh_grace_multiplier）内换发新 Token，旧 jti 吊销，刷新次数超 `max_refresh` 后需重新登录。
-- `/whoami`：恒 200，未登录返回 `{"login": false}`。
+- `/whoami`：恒 200，未登录返回 `{"login": false}`；登录时附加 `iat / created_at / keep_time` 供前端估算过期。时间戳为**机器本地时间**（`%Y-%m-%d %H:%M:%S`，无时区后缀），客户端须按本地时间解析，不得按 UTC 解释。
 - `/admin/verify`：fail-closed，非管理员/无效 Token 一律 401（供 core:5200 管理员接口鉴权）。
 
 ### `GET/POST *`（前置转发）

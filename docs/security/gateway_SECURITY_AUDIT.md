@@ -30,6 +30,7 @@
 - **A5** `is_special_header` 头名大小写归一（统一转小写比较）
 - **A8** 错误消息 `[Http][Error NNNN]` 前缀剥离（仅 `e.message()` 外泄，前缀留服务端日志）
 - **P1-1** 路径遍历防护（`is_safe_target`）+ XFF 剥离与可信注入（`is_special_header` / `handleProxy`）
+  - 2026-11-27 收窄校验范围：仅校验 `?` 前的路径段（ca 同步）。查询串为 opaque 数据、下游按路径路由，原实现连查询串一起拒 `%2f/%2e/%5c`，误杀 `?redirect=%2F...` 等合法回跳参数（游客登录引导与 mgmt 回跳均 400/2300）。路径段遍历/注入规则不变。
 - **libhttp P1-2** 反向代理响应体 10MB 上限
 - 信号安全重构（async-signal-safe 标志 + SIGPIPE 忽略 + 关闭 8s / 日志 3s 超时保护）
 - 启动 loopback 强制自检 + `X-Auth-User` 存在性不变量（v0.9.0 新增）

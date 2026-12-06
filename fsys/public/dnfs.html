@@ -7,7 +7,7 @@
 		<title>树状笔记</title>
 		<link rel="stylesheet" href="css/theme.css">
 		<link rel="stylesheet" href="css/codeblock.css">
-		<link rel="stylesheet" href="css/dnfs.css">
+		<link rel="stylesheet" href="css/dnfs.css?v=5">
 	</head>
 	<body>
 		<div class="box">
@@ -16,13 +16,20 @@
 					<circle cx="11" cy="11" r="7"/>
 					<line x1="21" y1="21" x2="16.65" y2="16.65"/>
 				</svg>
-				<input type="text" placeholder="在当前节点内搜索..." id="searchtext" class="searchbox-input" autocomplete="off">
+				<input type="text" placeholder="搜索当前页节点..." id="searchtext" class="searchbox-input" autocomplete="off">
 				<button type="button" id="searchsubmit" class="searchbox-btn" aria-label="搜索">搜索</button>
+			</div>
+			<!-- 游客提示条：默认隐藏，/whoami 确认未登录后由 dnfs.js 显示 -->
+			<div id="guest-tip" class="guest-tip" style="display:none">
+				<span class="guest-tip-text">游客模式 · 正在浏览公开节点，登录后可创建自己的知识树</span>
+				<a class="guest-tip-link" href="/login.html?redirect=%2Fdnfs.html">登录</a>
+				<a class="guest-tip-link ghost" href="/register.html">注册</a>
 			</div>
 			<div id="userpanel" class="userpanel"></div>
 			<div id="minimap" class="minimap"></div>
 			<div id="movebar" class="movebar"></div>
 			<div class="recommend-list" id="recommend-list"></div>
+			<div class="pager" id="pager" style="display:none"></div>
 			<div class="card node-form" id="node-form" style="display:none">
 				<h3>节点操作</h3>
 			<label>新增节点</label><input id="input-note-title">
@@ -31,6 +38,7 @@
 				<label>节点类型</label>
 				<select id="sp-type">
 					<option value="text">普通文本</option>
+					<option value="code">纯代码（原样展示，不渲染）</option>
 					<option value="js">前端代码（可审计/可运行）</option>
 					<option value="file">文件（可下载）</option>
 					<option value="style">界面样式（CSS 注入，控制整个界面）</option>
@@ -55,9 +63,9 @@
 			<!-- <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script> -->
 			<script src="js/highlight_11_9_0.js"></script>
 			<script src="js/markdown-it-12_0_0.js"></script>
-			<script src="js/validation.js"></script>
-			<script src="js/token_manager.js"></script>
-			<script src="js/dnfs.js"></script>
+			<script src="js/validation.js?v=3"></script>
+			<script src="js/token_manager.js?v=2"></script>
+			<script src="js/dnfs.js?v=8"></script>
 		</div>
 		<footer class="footer">
 			<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">蜀ICP备2024107064号-2</a>

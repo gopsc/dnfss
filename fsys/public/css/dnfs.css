@@ -124,6 +124,18 @@ body::after {
     border: 1px solid var(--border);
 }
 
+.node-id {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.7em;
+    font-weight: normal;
+    color: var(--muted);
+    background: var(--card-hover);
+    border: 1px solid var(--border-light);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 /* ===== 编辑卡按钮：提交渐变 / 重置柔色 / 删除警示 ===== */
 #input-note-submit {
     background: linear-gradient(135deg, var(--accent) 0%, var(--accent-dark) 100%);
@@ -163,3 +175,168 @@ body::after {
     border-color: var(--error);
 }
 #delete-note:not(:disabled):active { transform: scale(0.96); }
+
+/* ===== 分页栏：与卡片同语言的圆角容器，页码/翻页/每页条数 ===== */
+.pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    margin: 4px 0 14px;
+    padding: 10px 14px;
+    background: var(--card);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+}
+.pager-info {
+    font-size: 0.8rem;
+    color: var(--fg-secondary);
+    margin-right: 6px;
+    user-select: none;
+}
+.pg-btn {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+    color: var(--fg);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+    font-weight: 600;
+    transition: border-color 0.15s, background 0.15s, color 0.15s, transform 0.1s;
+}
+.pg-btn:not(:disabled):hover {
+    opacity: 1;
+    border-color: var(--accent);
+    color: var(--accent-dark);
+}
+.pg-btn:not(:disabled):active { transform: scale(0.94); }
+.pg-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.pg-btn.pg-active,
+.pg-btn.pg-active:hover {
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-dark) 100%);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(232, 133, 58, 0.3);
+}
+.pg-gap {
+    color: var(--muted);
+    padding: 0 2px;
+    user-select: none;
+}
+.pg-size {
+    display: inline-block;
+    width: auto;
+    margin-left: 6px;
+    padding: 6px 8px;
+    font-size: 0.8rem;
+    border-radius: var(--radius-sm);
+}
+.pager.loading .pg-btn,
+.pager.loading .pg-size { pointer-events: none; opacity: 0.55; }
+
+@media (max-width: 480px) {
+    .pager { gap: 4px; padding: 8px 10px; }
+    .pg-btn { min-width: 30px; height: 30px; font-size: 0.8rem; }
+    .pager-info { width: 100%; text-align: center; margin: 0 0 2px; }
+    .pg-size { margin-left: 2px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .pager { animation: card-in 0.4s ease both; }
+}
+
+/* ===== 游客提示条（仅未登录时显示，由 dnfs.js 控制） ===== */
+.guest-tip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0.5rem 0.9rem;
+    margin-bottom: 1rem;
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-size: 0.82rem;
+    color: var(--fg-secondary);
+}
+.guest-tip-text { line-height: 1.5; }
+.guest-tip-link {
+    padding: 0.2rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: opacity 0.15s;
+}
+.guest-tip-link:hover { opacity: 0.85; }
+.guest-tip-link.ghost {
+    background: transparent;
+    color: var(--accent-dark);
+    border: 1px solid var(--accent);
+}
+@media (max-width: 480px) {
+    .guest-tip { font-size: 0.78rem; padding: 0.45rem 0.7rem; }
+    .guest-tip-text { width: 100%; text-align: center; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .guest-tip { animation: card-in 0.4s ease both; }
+}
+/* 窄屏避让：userpanel 固定左上角（top:4.5rem），提示条按面板展开态下移，
+ * 折叠态避开 "?" 头像（底边≈127px），展开态避开整列面板（底边≈200px） */
+@media (max-width: 959px) {
+    .guest-tip { margin-top: 3.5rem; }
+    body.panel-expanded .guest-tip { margin-top: 9rem; }
+}
+
+/* ===== 卡片内容分批加载：转圈占位 / 失败重试（get_notes 元数据化后内容单独拉取） ===== */
+.content-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    color: var(--muted);
+    font-size: 0.85em;
+    user-select: none;
+}
+.content-spinner {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .content-spinner { animation: content-spin 0.8s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+    /* 降级：不旋转，仅保留静态"内容加载中…"文案 */
+    .content-spinner { display: none; }
+}
+@keyframes content-spin {
+    to { transform: rotate(360deg); }
+}
+.content-error {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 0.85em;
+    color: var(--error);
+    background: var(--error-bg);
+    cursor: pointer;
+    user-select: none;
+    transition: opacity 0.15s;
+}
+.content-error:hover { opacity: 0.8; }

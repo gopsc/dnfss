@@ -3,17 +3,25 @@
 /* by qing.
  *
  * 用于获取一个节点下的所有子节点信息，0为根节点。
+ * page 缺省返回旧版裸数组；携带时走分页模式，返回
+ * {items,total,page,page_size,total_pages}（page_size 取全局设置）。
  */
-async function getNode(id) {
+async function getNode(id, page) {
 	try {
 		const obj = { "pid": id }
+		if (page != null) {
+			obj.page = page;
+			obj.page_size = page_size;
+		}
 		const jsonBody = JSON.stringify(obj)
 		console.log(jsonBody)
+		/* 读请求走公开链（不带 Target-Url）：ca 公开转发 → gateway 默认路由 → fsys 代理 → dnfs2。
+		 * 游客可浏览公开节点；登录用户由 fsys 自动 Cookie→Bearer 转换，私有节点仍可见。
+		 * 写请求（add/update/delete/move）仍带 Target-Url 走受保护链，强制登录。 */
 		const res = await fetch('/get_notes', {
 			method: 'POST',
 			headers: {
-				'Content-Type': 'application/json',	// 告诉服务器内容为json
-				'Target-Url': 'http://127.0.0.1:8006'
+				'Content-Type': 'application/json'
 			},
 			body: jsonBody
 		});
@@ -39,18 +47,44 @@ async function getNode(id) {
 			return;
 		}
 
-		if (!res.ok) {
-			throw new Error(result.message || `获取节点失败（HTTP ${res.status}）`);
+		/* 私有节点：dnfs2 对匿名/无权用户返回 403。
+		 * 游客引导登录（带 redirect 回跳）；已登录用户仅提示权限，不跳登录页 */
+		if (res.status === 403) {
+			/* 公开链对过期凭证不返 401（dnfs2 降级为匿名）：已登录用户遇 403 先复核身份，
+			 * 会话确已失效则同步为游客态并引导重新登录，避免误报"仅拥有者可见" */
+			if (current_user && current_user.login) {
+				try {
+					const w = await fetch('/whoami', {
+						method: 'POST',
+						headers: {'Content-Type': 'application/json'},
+						body: '{}'
+					});
+					if (w.ok) {
+						const u = await w.json();
+						if (!u.login) {
+							current_user = u;
+							var tip = document.getElementById('guest-tip');
+							if (tip) tip.style.display = '';
+							renderUserPanel();
+							updateFormPermission();
+						}
+					}
+				} catch (e) { /* 复核失败按原身份处理 */ }
+			}
+			if (current_user && current_user.login) {
+				alert('该节点不公开，仅节点拥有者可见');
+			} else if (confirm('该节点不公开，登录后才能查看。前往登录？')) {
+				location.href = '/login.html?redirect=' + encodeURIComponent(location.pathname + location.search);
+			}
+			return;
 		}
 
-		//if (result.success) {
+		if (!res.ok) {
+			throw new Error(result.error || result.message || `获取节点失败（HTTP ${res.status}）`);
+		}
+
 		console.log(`获取节点成功`);
 		return result
-		//...
-
-		//} else {
-		//	alert(result.message || '获取节点失败');
-		//}
 
 	} catch (err) {
 		// 非 401 失败（网络异常 / 5xx / 非 JSON 响应）：提示真实原因并向上抛出，
@@ -60,6 +94,135 @@ async function getNode(id) {
 		alert(err.message || '获取节点失败，请检查网络后重试');
 		throw err;
 	}
+}
+
+/* by qing — 单节点内容拉取：get_notes 已元数据化（不含 content），内容按 id 单独获取。
+ * 与 getNode 同走公开读链（不带 Target-Url），登录用户由 fsys 自动 Cookie→Bearer。
+ * 任何失败（403/404/网络/非 JSON）返回 null，由调用方展示失败态；不弹 alert。 */
+async function fetchNoteContent(id) {
+	try {
+		const res = await fetch('/get_note_content', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ id: Number(id) })
+		});
+		const text = await res.text();
+		if (window.WafTip && WafTip.isBlocked(res, text)) {
+			alert(WafTip.MESSAGE);
+			return null;
+		}
+		if (res.status === 401) {
+			location.href = '/login.html';
+			return null;
+		}
+		let data;
+		try { data = JSON.parse(text); } catch (e) { return null; }
+		if (!res.ok) return null;
+		if (data && typeof data.content === 'string') return data.content;
+		return null;
+	} catch (e) {
+		console.error('获取节点内容失败 id=', id, e);
+		return null;
+	}
+}
+
+/* ===== 整页内容分批加载池 =====
+ * load_notes 每次导航/翻页自增 _content_gen，池内回填前校验代际，
+ * 防止快速导航时旧内容填入新页面（仿 _inherit_gen）。 */
+var _content_gen = 0;
+var CONTENT_CONCURRENCY = 3;
+
+function isHiddenItem(item) {
+	return !__show_hidden && item.title && typeof item.title === 'string'
+		&& item.title.indexOf('__') === 0;
+}
+
+function makeContentLoading() {
+	var div = document.createElement('div');
+	div.className = 'content-loading';
+	var spin = document.createElement('span');
+	spin.className = 'content-spinner';
+	div.appendChild(spin);
+	var txt = document.createElement('span');
+	txt.className = 'content-loading-text';
+	txt.textContent = '内容加载中…';
+	div.appendChild(txt);
+	return div;
+}
+
+function makeContentError(item) {
+	var err = document.createElement('div');
+	err.className = 'content-error';
+	err.textContent = '内容加载失败 · 点击重试';
+	err.addEventListener('click', function(e) {
+		e.stopPropagation();
+		retryContent(item);
+	});
+	return err;
+}
+
+/* 按 item 身份定位当前 DOM 中的卡片内容容器（重渲染后引用会更新） */
+function cardCttOf(item) {
+	var cards = recommend_list.querySelectorAll('.card');
+	for (var i = 0; i < cards.length; i++) {
+		if (cards[i].__item === item) return cards[i].__ctt || null;
+	}
+	return null;
+}
+
+/* 内容到达/失败统一回填：写回 item 缓存，替换卡片占位；隐藏节点应用特效 */
+function onContentArrived(item, content, gen) {
+	if (gen !== _content_gen) return;
+	var ctt = cardCttOf(item);
+	if (content == null) {
+		item.__content_failed = true;
+		if (ctt) {
+			ctt.replaceChildren();
+			ctt.appendChild(makeContentError(item));
+		}
+		return;
+	}
+	item.content = content;
+	if (isHiddenItem(item)) {
+		applyHiddenNodeEffects(item);
+	} else if (ctt) {
+		ctt.replaceChildren();
+		renderContent(ctt, item);
+	}
+	/* 新到内容纳入搜索过滤 */
+	if (searchtext && searchtext.value.trim()) applySearch();
+}
+
+function retryContent(item) {
+	item.__content_failed = false;
+	var ctt = cardCttOf(item);
+	if (ctt) {
+		ctt.replaceChildren();
+		ctt.appendChild(makeContentLoading());
+	}
+	var gen = _content_gen;
+	fetchNoteContent(item.id).then(function(content) {
+		onContentArrived(item, content, gen);
+	});
+}
+
+/* 并发池：对 content 未加载的项逐个拉取（fetchNoteContent 永不 reject） */
+function loadContents(items) {
+	var gen = _content_gen;
+	var pending = items.filter(function(it) {
+		return it.content == null && !it.__content_failed;
+	});
+	var idx = 0;
+	function next() {
+		if (gen !== _content_gen) return;
+		if (idx >= pending.length) return;
+		var item = pending[idx++];
+		fetchNoteContent(item.id).then(function(content) {
+			onContentArrived(item, content, gen);
+			next();
+		});
+	}
+	for (var w = 0; w < CONTENT_CONCURRENCY; w++) next();
 }
 
 /* by qing
@@ -110,7 +273,9 @@ async function addNode(pid, title, content, is_public, everyone_editable) {
 		input_note_title.value = "";
 		input_note_content.value = "";
 		cancelEdit();	/* 退出编辑模式并重置高度 */
-		getNode(stack[stack.length - 1]).then(function(r) { load_notes(r); loadMap(r); })
+		/* 新节点 id 最大（升序排列），请求哨兵大页码由服务端钳制到末页，直达新节点 */
+		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+		getNode(cur, PAGE_LAST).then(function(r) { load_notes(r); loadMap(r); })
 
 		//if (result.success) {
 		alert(`添加节点成功`, result);
@@ -170,7 +335,10 @@ async function deleteNode(id) {
 		stack.pop();
 		stack_operate.pop();
 		stack_addable.pop();
-		getNode(stack[stack.length - 1]).then(function(r) { load_notes(r); loadMap(r); })
+		/* 当前节点已删除：把当前历史条目改写为父层快照，返回手势不会回到已删节点 */
+		history.replaceState(navState(), '', navUrl());
+		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+		getNode(cur, 1).then(function(r) { load_notes(r); loadMap(r); })
 
 		console.log(`删除节点成功`);
 		return result
@@ -227,7 +395,7 @@ async function deleteChild(id) {
 			input_note_content.value = "";
 		}
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { load_notes(r); loadMap(r); });
+		getNode(cur, current_page).then(function(r) { load_notes(r); loadMap(r); });
 
 		console.log(`删除节点成功`);
 		return result;
@@ -284,7 +452,7 @@ async function updateNode(id, pid, title, content, is_public, everyone_editable)
 		input_note_content.value = "";
 		cancelEdit();
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { load_notes(r); loadMap(r); });
+		getNode(cur, current_page).then(function(r) { load_notes(r); loadMap(r); });
 
 		alert('修改成功');
 		return result;
@@ -336,7 +504,7 @@ async function moveNode(id, pid, title, content) {
 		}
 
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { load_notes(r); loadMap(r); });
+		getNode(cur, current_page).then(function(r) { load_notes(r); loadMap(r); });
 
 		alert('移动成功');
 		return result;
@@ -347,8 +515,17 @@ async function moveNode(id, pid, title, content) {
 	}
 }
 
-/* by qing — 点击卡片"移动"：暂存节点信息，底部弹出移动条 */
-function startMove(item) {
+/* by qing — 点击卡片"移动"：暂存节点信息，底部弹出移动条。
+ * moveNode 需原样携带 content 提交 update_note，内容未加载时先按需拉取 */
+async function startMove(item) {
+	if (item.content == null) {
+		var content = await fetchNoteContent(item.id);
+		onContentArrived(item, content, _content_gen);
+		if (item.content == null) {
+			alert('内容加载失败，请检查网络后重试');
+			return;
+		}
+	}
 	moving_node = { id: Number(item.id), pid: item.pid, title: item.title, content: item.content };
 	renderMoveBar();
 }
@@ -432,11 +609,13 @@ function renderMarkdown(element, content) {
 }
 
 /* ===== by qing — 特殊节点 =====
- * 信封：content 为 {"_sp":"js|file|style|theme", ...} JSON，普通内容走 Markdown。
+ * 信封：content 为 {"_sp":"js|code|file|style|theme", ...} JSON，普通内容走 Markdown。
  * 发布权限由后端 dnfs 强制（节点拥有者或管理员），前端仅做展示与表单切换。 */
 
 /* 与后端 base64 上限（3.5M 字符）对齐：原始文件约 2.5MB */
 var SP_MAX_FILE_BYTES = 2.5 * 1024 * 1024;
+/* 与后端 kSpMaxPureCode 对齐：纯代码节点 2MB（按 UTF-8 字节计） */
+var SP_MAX_CODE_BYTES = 2 * 1024 * 1024;
 
 function parseSp(content) {
 	if (typeof content !== 'string') return null;
@@ -447,7 +626,7 @@ function parseSp(content) {
 	} catch (e) {
 		return null;	// 非法信封按普通文本展示（后端发布时已拦截，这里是兜底）
 	}
-	if (obj && typeof obj === 'object' && ['js', 'file', 'style', 'theme'].indexOf(obj._sp) !== -1) return obj;
+	if (obj && typeof obj === 'object' && ['js', 'code', 'file', 'style', 'theme'].indexOf(obj._sp) !== -1) return obj;
 	return null;
 }
 
@@ -467,6 +646,7 @@ function renderContent(container, item) {
 		}
 	}
 	if (sp._sp === 'js') renderSpJs(container, sp, appendNote);
+	else if (sp._sp === 'code') renderSpCode(container, sp, appendNote);
 	else if (sp._sp === 'file') renderSpFile(container, sp, appendNote);
 	else if (sp._sp === 'style' || sp._sp === 'theme') renderSpCss(container, sp, appendNote, item);
 }
@@ -561,6 +741,16 @@ function renderSpJs(container, sp, appendNote) {
 	appendNote();
 	/* 含前端内容的节点渲染到当前页面时自动执行（无特效模式下跳过） */
 	if (!sp_effects_disabled) startEffect();
+}
+
+/* 纯代码节点：内容原样展示，不做 Markdown 渲染、不高亮、不执行。
+ * textContent 写入 <pre>，任何 HTML/脚本字符均按字面文本显示。 */
+function renderSpCode(container, sp, appendNote) {
+	var pre = document.createElement('pre');
+	pre.className = 'sp-code';
+	pre.textContent = sp.code || '';
+	container.appendChild(pre);
+	appendNote();
 }
 
 /* 文件节点：base64 → Blob → 触发下载（blob: 下载不受 CSP 限制） */
@@ -711,15 +901,15 @@ function formatBytes(n) {
 /* ===== 祖先主题/样式继承 =====
  * 当前节点不存在 theme/style 子节点时，沿 stack 向根搜索最近祖先的对应节点，
  * 自动注入其 CSS。已存在的不重复搜索（hasTheme/hasStyle 分别控制）。
+ * 列表已元数据化：按 sp_type 定位特殊节点，再单独拉取内容。
  * 用静默 fetch 替代 getNode（不弹 alert、不抛异常），仅日志输出。 */
 var _inherit_gen = 0;
 function inheritThemeStyle() {
 	var hasTheme = false, hasStyle = false;
 	for (var i = 0; i < current_children.length; i++) {
-		var sp = parseSp(current_children[i].content);
-		if (!sp) continue;
-		if (sp._sp === 'theme') hasTheme = true;
-		if (sp._sp === 'style') hasStyle = true;
+		var t = current_children[i].sp_type;
+		if (t === 'theme') hasTheme = true;
+		if (t === 'style') hasStyle = true;
 	}
 	if (hasTheme && hasStyle) return;
 
@@ -746,7 +936,13 @@ function inheritThemeStyle() {
 				if (!Array.isArray(data)) { console.log('[继承] pid=', pid, '非数组'); continue; }
 				console.log('[继承] pid=', pid, '返回', data.length, '个子节点');
 				for (var j = 0; j < data.length; j++) {
-					var sp = parseSp(data[j].content);
+					var t = data[j].sp_type;
+					if (t === 'theme' && hasTheme) continue;
+					if (t === 'style' && hasStyle) continue;
+					if (t !== 'theme' && t !== 'style') continue;
+					var c = await fetchNoteContent(data[j].id);
+					if (gen !== _inherit_gen) return;
+					var sp = parseSp(c);
 					if (!sp) continue;
 					if (!hasTheme && sp._sp === 'theme') {
 						console.log('[继承] 找到主题:', data[j].title, 'id=', data[j].id);
@@ -796,6 +992,37 @@ const stack_operate = [];
  * （管理员/拥有者/everyone_editable，与后端 add_note 鉴权口径一致）；
  * 根层（stack 空）仅管理员可添加，由 currentAddAllowed 按 current_user 判定 */
 const stack_addable = [];
+
+/* ===== 浏览器历史集成：移动端滑动返回 / 浏览器后退 = 返回上一层节点 =====
+ * 进入节点时 pushState 三个栈的快照，popstate 恢复快照并重载目标层；
+ * "返回上一层"按钮改走 history.back()，与手势同一条路径，避免栈与历史脱节。
+ * 快照含权限栈，前进/后退都能完整恢复当时的操作权限 */
+function navState() {
+	return { dnfsPath: stack.slice(), dnfsOp: stack_operate.slice(), dnfsAdd: stack_addable.slice() };
+}
+/* 去掉层内锚点 hash，避免切换层级后残留旧锚点 */
+function navUrl() { return location.pathname + location.search; }
+function samePath(a, b) { return a.length === b.length && a.every(function (v, i) { return v === b[i]; }); }
+function restoreNav(st) {
+	stack.length = 0; stack.push.apply(stack, st.dnfsPath);
+	stack_operate.length = 0; stack_operate.push.apply(stack_operate, st.dnfsOp);
+	stack_addable.length = 0; stack_addable.push.apply(stack_addable, st.dnfsAdd);
+}
+window.addEventListener('popstate', function (e) {
+	var st = e.state;
+	/* 非节点快照条目（层内锚点跳转等）交给浏览器默认行为 */
+	if (!st || !Array.isArray(st.dnfsPath)) return;
+	if (samePath(st.dnfsPath, stack)) return;
+	if (!confirmLeaveIfDirty()) {
+		/* 用户不放弃输入：重推当前快照留在本层（历史多一条同层条目，下次返回先经过它） */
+		history.pushState(navState(), '', navUrl());
+		return;
+	}
+	restoreNav(st);
+	var id = stack.length ? stack[stack.length - 1] : 0;
+	getNode(id, 1).then(function (r) { load_notes(r); loadMap(r); });
+});
+
 var article_title = document.getElementById('article-title');
 var article_content = document.getElementById('article-content');
 var input_note_title = document.getElementById('input-note-title');
@@ -824,6 +1051,140 @@ var PANEL_EXPAND_MIN_WIDTH = 768;
 var is_expand = window.innerWidth >= PANEL_EXPAND_MIN_WIDTH;
 var editing_id = null;	/* 编辑模式：正在编辑的节点 id，null 表示当前是新增模式 */
 var moving_node = null;	/* 移动模式：待移动的节点 {id, pid, title, content}，null 表示未在移动 */
+
+/* ===== 分页状态 =====
+ * 前端始终携带 page/page_size 请求（分页模式）；page_info 为后端返回的
+ * 分页元数据，旧版裸数组响应时为 null（隐藏分页栏，优雅降级）。
+ * 每页默认/上限 14 条；条数 localStorage 持久化（历史 20/50 自动回落 14）；
+ * 页码不持久化——进入新节点一律从第 1 页开始。 */
+var pager = document.getElementById('pager');
+var PAGE_SIZES = [7, 10, 14];
+var page_size = (function() {
+	try {
+		var v = parseInt(localStorage.getItem('dnfs_page_size'), 10);
+		return PAGE_SIZES.indexOf(v) !== -1 ? v : 14;
+	} catch (e) { return 14; }
+})();
+var current_page = 1;
+var page_info = null;
+var _page_loading = false;
+/* 哨兵大页码：服务端把 page 钳制到 total_pages，用于新增后直达末页 */
+const PAGE_LAST = 1000000000;
+
+/* 响应归一化：裸数组（旧版/降级）或分页对象均提取节点列表 */
+function itemsOf(r) {
+	if (Array.isArray(r)) return r;
+	return (r && Array.isArray(r.items)) ? r.items : [];
+}
+
+/* 页码窗口：总页数 ≤7 全显；否则首尾 + 当前页 ±1，间隔以省略号收拢 */
+function pageList(cur, total) {
+	if (total <= 7) {
+		var all = [];
+		for (var i = 1; i <= total; i++) all.push(i);
+		return all;
+	}
+	var set = {};
+	[1, total, cur - 1, cur, cur + 1].forEach(function(p) {
+		if (p >= 1 && p <= total) set[p] = true;
+	});
+	var arr = Object.keys(set).map(Number).sort(function(a, b) { return a - b; });
+	var out = [], prev = 0;
+	arr.forEach(function(p) {
+		if (p - prev > 1) out.push('...');
+		out.push(p);
+		prev = p;
+	});
+	return out;
+}
+
+function renderPager() {
+	pager.replaceChildren();
+	if (!page_info || page_info.total === 0) {
+		pager.style.display = 'none';
+		return;
+	}
+	pager.style.display = '';
+
+	var info = document.createElement('span');
+	info.className = 'pager-info';
+	info.textContent = '共 ' + page_info.total + ' 个节点'
+		+ (page_info.total_pages > 1 ? ' · 第 ' + page_info.page + '/' + page_info.total_pages + ' 页' : '');
+	pager.appendChild(info);
+
+	if (page_info.total_pages > 1) {
+		var prev_btn = document.createElement('button');
+		prev_btn.className = 'pg-btn';
+		prev_btn.textContent = '‹';
+		prev_btn.setAttribute('aria-label', '上一页');
+		prev_btn.disabled = (page_info.page <= 1);
+		prev_btn.addEventListener('click', function() { gotoPage(current_page - 1); });
+		pager.appendChild(prev_btn);
+
+		pageList(page_info.page, page_info.total_pages).forEach(function(p) {
+			if (p === '...') {
+				var gap = document.createElement('span');
+				gap.className = 'pg-gap';
+				gap.textContent = '…';
+				pager.appendChild(gap);
+				return;
+			}
+			var btn = document.createElement('button');
+			btn.className = 'pg-btn' + (p === page_info.page ? ' pg-active' : '');
+			btn.textContent = String(p);
+			btn.setAttribute('aria-label', '第 ' + p + ' 页');
+			if (p === page_info.page) btn.setAttribute('aria-current', 'page');
+			btn.addEventListener('click', function() { gotoPage(p); });
+			pager.appendChild(btn);
+		});
+
+		var next_btn = document.createElement('button');
+		next_btn.className = 'pg-btn';
+		next_btn.textContent = '›';
+		next_btn.setAttribute('aria-label', '下一页');
+		next_btn.disabled = (page_info.page >= page_info.total_pages);
+		next_btn.addEventListener('click', function() { gotoPage(current_page + 1); });
+		pager.appendChild(next_btn);
+	}
+
+	var size_sel = document.createElement('select');
+	size_sel.className = 'pg-size';
+	size_sel.setAttribute('aria-label', '每页条数');
+	PAGE_SIZES.forEach(function(n) {
+		var opt = document.createElement('option');
+		opt.value = String(n);
+		opt.textContent = n + ' / 页';
+		if (n === page_size) opt.selected = true;
+		size_sel.appendChild(opt);
+	});
+	size_sel.addEventListener('change', function() {
+		var v = Number(size_sel.value);
+		if (v === page_size) return;
+		if (!confirmLeaveIfDirty()) { size_sel.value = String(page_size); return; }
+		page_size = v;
+		try { localStorage.setItem('dnfs_page_size', String(page_size)); } catch (e) {}
+		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+		getNode(cur, 1).then(function(r) { load_notes(r); loadMap(r); }).catch(function() {});
+	});
+	pager.appendChild(size_sel);
+}
+
+/* 翻页：脏表单守卫与卡片导航同口径；请求期间禁用分页控件防连点 */
+function gotoPage(n) {
+	if (_page_loading || !page_info) return;
+	if (n < 1 || n > page_info.total_pages || n === current_page) return;
+	if (!confirmLeaveIfDirty()) return;
+	_page_loading = true;
+	pager.classList.add('loading');
+	var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
+	getNode(cur, n)
+		.then(function(r) { load_notes(r); loadMap(r); })
+		.catch(function() {})
+		.finally(function() {
+			_page_loading = false;
+			pager.classList.remove('loading');
+		});
+}
 
 /* ===== 添加子节点权限（与后端 add_note 鉴权口径一致，仅用于表单显隐提示） ===== */
 function canAddUnder(item) {
@@ -890,6 +1251,7 @@ sp_type.addEventListener('change', function() {
 		sp_edit_original = null;
 	}
 	if (t === 'js') input_note_content.placeholder = '请输入完整前端代码（可含 HTML/CSS/JS）';
+	else if (t === 'code') input_note_content.placeholder = '请输入代码（原样展示，不渲染、不执行）';
 	else if (t === 'style') input_note_content.placeholder = '请输入 CSS（如 .card { border-radius: 16px }），发布后全界面生效';
 	else if (t === 'theme') input_note_content.placeholder = '每行一个变量，如 --accent: #e8853a';
 	else input_note_content.placeholder = '';
@@ -934,6 +1296,15 @@ async function buildSubmitContent() {
 		var code = input_note_content.value;
 		if (!code.trim()) { alert('请输入前端代码'); return null; }
 		return JSON.stringify({ _sp: 'js', code: code });
+	}
+	if (t === 'code') {
+		var raw = input_note_content.value;
+		if (!raw.trim()) { alert('请输入代码'); return null; }
+		if (new TextEncoder().encode(raw).length > SP_MAX_CODE_BYTES) {
+			alert('纯代码内容过大（上限 2MB）');
+			return null;
+		}
+		return JSON.stringify({ _sp: 'code', code: raw });
 	}
 	if (t === 'style') {
 		var css = input_note_content.value;
@@ -1011,8 +1382,17 @@ delete_note.addEventListener('click', (event) => {
 })
 
 /* by qing — 点击卡片"编辑"：把节点标题/内容载入下方表单，进入编辑模式。
- * 特殊节点：js/style/theme 回填对应文本到文本域；file 记住原信封（未选新文件则原样提交） */
-function startEdit(item) {
+ * 特殊节点：js/style/theme 回填对应文本到文本域；file 记住原信封（未选新文件则原样提交）。
+ * 列表已元数据化：内容未加载时先按需拉取，失败则中止 */
+async function startEdit(item) {
+	if (item.content == null) {
+		var content = await fetchNoteContent(item.id);
+		onContentArrived(item, content, _content_gen);
+		if (item.content == null) {
+			alert('内容加载失败，请检查网络后重试');
+			return;
+		}
+	}
 	editing_id = item.id;
 	input_note_title.value = item.title;
 	flag_public.checked = Number(item.is_public) !== 0;
@@ -1020,8 +1400,8 @@ function startEdit(item) {
 	updateFormPermission();
 	var sp = parseSp(item.content);
 	sp_edit_original = null;
-	if (sp && sp._sp === 'js') {
-		sp_type.value = 'js';
+	if (sp && (sp._sp === 'js' || sp._sp === 'code')) {
+		sp_type.value = sp._sp;
 		sp_type.dispatchEvent(new Event('change'));
 		input_note_content.value = sp.code || '';
 	} else if (sp && sp._sp === 'style') {
@@ -1091,6 +1471,8 @@ function updateDeleteBtnVisibility() {
 }
 
 function load_notes(main_node) {
+	/* getNode 在 401/403/WAF 拦截时返回 undefined（可能不跳转），此时保持当前视图不变 */
+	if (!main_node) return;
 
 	/* 这个不能设置为空的 */
 	//article_title.textContent = "";
@@ -1112,15 +1494,20 @@ function load_notes(main_node) {
 			cancelEdit();
 	}
 
-	/* 切换到新节点：清空搜索关键词，清除上一节点特效，再渲染当前层 */
-	current_children = Array.isArray(main_node) ? main_node : [];
+	/* 切换到新节点/新页：归一化响应（裸数组或分页对象），清搜索词与上一节点特效 */
+	_content_gen++;	/* 作废上一页仍在途的内容请求回填 */
+	current_children = itemsOf(main_node);
+	page_info = Array.isArray(main_node) ? null : (main_node || null);
+	if (page_info && typeof page_info.page === 'number') current_page = page_info.page;
 	if (searchtext) searchtext.value = "";
 	clearAllEffects();
 	renderCards(current_children);
+	loadContents(current_children);
+	renderPager();
 	inheritThemeStyle();
 	updateDeleteBtnVisibility();
 	updateFormPermission();
-	/* 层级切换后回到页面顶部，避免滚动条停留在上一层的深度 */
+	/* 层级/页码切换后回到页面顶部，避免滚动条停留在上一层的深度 */
 	window.scrollTo(0, 0);
 };
 
@@ -1149,7 +1536,11 @@ function renderCards(list) {
 	for (let i in list) {
 		let item = list[i]
 		if (item.title && typeof item.title === 'string' && item.title.indexOf('__') === 0) {
-			if (!__show_hidden) { applyHiddenNodeEffects(item); continue; }
+			if (!__show_hidden) {
+				/* 内容已缓存（开关重渲染）立即应用；未加载的由内容加载池到达后应用 */
+				if (item.content != null) applyHiddenNodeEffects(item);
+				continue;
+			}
 		}
 		console.log(item)
 		let card = document.createElement('div');
@@ -1166,7 +1557,8 @@ function renderCards(list) {
 			stack.push(id)
 			stack_operate.push(item.can_operate === true)
 			stack_addable.push(canAddUnder(item))
-			getNode(id).then(function(r) { load_notes(r); loadMap(r); })
+			history.pushState(navState(), '', navUrl());
+			getNode(id, 1).then(function(r) { load_notes(r); loadMap(r); })
 		});
 		ttl.appendChild(ttl1);
 		if (Number(item.is_public) === 0) {
@@ -1195,6 +1587,11 @@ function renderCards(list) {
 			time_span.textContent = ' · ' + item.updated_at.substring(0, 16);
 		}
 		wrt_div.appendChild(time_span);
+		let nid_tag = document.createElement('span');
+		nid_tag.className = 'node-id';
+		nid_tag.textContent = '#' + item.id;
+		nid_tag.title = '节点 ID（API 调用用）';
+		wrt_div.appendChild(nid_tag);
 		// 互动统计：眼睛=观看数（后端 views 列）、爱心=点赞、转发=子节点数（后端 child_count）。
 		// views / child_count 由 dnfs2 get_notes 返回；like_count 后端暂无字段，缺省显示 0。
 		let sts_div = document.createElement('div');
@@ -1209,7 +1606,14 @@ function renderCards(list) {
 		ttl.appendChild(wrt_div);
 		ttl.appendChild(sts_div);
 		let ctt = document.createElement('p');
-		renderContent(ctt, item);
+		card.__ctt = ctt;	/* 内容容器引用，供加载池到达后回填 */
+		if (item.content != null) {
+			renderContent(ctt, item);
+		} else if (item.__content_failed) {
+			ctt.appendChild(makeContentError(item));
+		} else {
+			ctt.appendChild(makeContentLoading());
+		}
 		card.appendChild(ctt)
 		if (item.can_operate === true) {
 			let act_div = document.createElement('div');
@@ -1255,7 +1659,7 @@ function itemSearchText(item) {
 		var sp = parseSp(c);
 		if (!sp) {
 			parts.push(c);
-		} else if (sp._sp === 'js') {
+		} else if (sp._sp === 'js' || sp._sp === 'code') {
 			if (sp.code) parts.push(sp.code);
 			if (sp.note) parts.push(sp.note);
 		} else if (sp._sp === 'style') {
@@ -1303,6 +1707,7 @@ function applySearch() {
 }
 
 function loadMap(children_json) {
+	if (!children_json) return;
 	let need_return = false;
     minimap.replaceChildren();
 	var fold_div = document.createElement("div");
@@ -1318,10 +1723,10 @@ function loadMap(children_json) {
 	fold_div.addEventListener("click", () => {
 		if (is_expand == true) {
 			is_expand = false;
-			getNode(stack.length == 0 ? 0 : stack[stack.length - 1]).then(loadMap);
+			getNode(stack.length == 0 ? 0 : stack[stack.length - 1], current_page).then(loadMap);
 		} else {
 			is_expand = true;
-			getNode(stack.length == 0 ? 0 : stack[stack.length - 1]).then(loadMap);
+			getNode(stack.length == 0 ? 0 : stack[stack.length - 1], current_page).then(loadMap);
 		}
 	});
 	if (need_return == true) {
@@ -1333,17 +1738,14 @@ function loadMap(children_json) {
         back.textContent = "← 返回上一层";
         back.addEventListener("click", () => {
             if (!confirmLeaveIfDirty()) return;	/* 未放弃输入则不返回，stack 保持原样 */
-            stack.pop();
-            stack_operate.pop();
-            stack_addable.pop();
-            /* 栈空（回到根）时取 0：原判断 stack.length >= 0 恒真，空栈取 stack[-1] 得 undefined */
-            var id = (stack.length > 0) ? stack[stack.length - 1] : 0;
-            getNode(id).then(function(r) { load_notes(r); loadMap(r); });
+            /* 弹栈与重载统一由 popstate 处理，保证按钮返回与滑动返回历史同步 */
+            history.back();
         });
         minimap.appendChild(back);
     }
-    for (let i in children_json) {
-        let item = children_json[i];
+    var map_items = itemsOf(children_json);
+    for (let i in map_items) {
+        let item = map_items[i];
         let title = item.title;
         if (title && typeof title === 'string' && title.indexOf('__') === 0 && !__show_hidden) continue;
         let tag = document.createElement("div");
@@ -1372,6 +1774,9 @@ async function loadUserPanel() {
 		});
 		if (!res.ok) return;
 		current_user = await res.json();
+		/* 游客提示条：仅在确认未登录时显示（whoami 失败时保持隐藏，避免误报） */
+		var guest_tip = document.getElementById('guest-tip');
+		if (guest_tip) guest_tip.style.display = current_user.login ? 'none' : '';
 		/* 登录用户显示特殊节点面板（发布权限由后端按"节点拥有者或管理员"强制，
 		 * 非拥有者在他人节点下提交特殊节点会被 403 拒绝并提示） */
 		if (current_user.login) {
@@ -1386,6 +1791,8 @@ async function loadUserPanel() {
 
 function renderUserPanel() {
 	if (current_user == null) return;
+	/* 窄屏下 guest-tip 需按面板展开态避让固定定位的左上角面板（见 dnfs.css） */
+	document.body.classList.toggle('panel-expanded', userpanel_expand);
 	userpanel.replaceChildren();
 	let fold = document.createElement("div");
 	if (userpanel_expand) {
@@ -1400,7 +1807,26 @@ function renderUserPanel() {
 		renderUserPanel();
 	});
 	userpanel.appendChild(fold);
-	if (!userpanel_expand || !current_user.login) return;
+	/* 游客：展开时仅显示登录入口与回到主页，其余功能项（特效/隐藏/管理）不渲染 */
+	if (!current_user.login) {
+		if (userpanel_expand) {
+			let login_tag = document.createElement("div");
+			login_tag.className = "tag";
+			login_tag.textContent = "登录 / 注册";
+			login_tag.addEventListener("click", () => {
+				window.location.href = "/login.html?redirect=" + encodeURIComponent("/dnfs.html");
+			});
+			userpanel.appendChild(login_tag);
+
+			let guest_home = document.createElement("div");
+			guest_home.className = "tag";
+			guest_home.textContent = "回到主页";
+			guest_home.addEventListener("click", () => { window.location.href = "/"; });
+			userpanel.appendChild(guest_home);
+		}
+		return;
+	}
+	if (!userpanel_expand) return;
 
 	let back_to_index = document.createElement("div");
 	back_to_index.className = "tag";
@@ -1445,7 +1871,7 @@ function renderUserPanel() {
 		clearAllEffects();
 		renderCards(current_children);
 		var cur = (stack.length == 0) ? 0 : stack[stack.length - 1];
-		getNode(cur).then(function(r) { loadMap(r); });
+		getNode(cur, current_page).then(function(r) { loadMap(r); });
 		renderUserPanel();
 	});
 	userpanel.appendChild(hidden_btn);
@@ -1475,7 +1901,9 @@ function renderUserPanel() {
 	userpanel.appendChild(logout_tag);
 }
 
-getNode(0).then(function(r) { load_notes(r); loadMap(r); })
+/* 根层作为历史基准条目：滑动返回到根后再返回才离开站点 */
+history.replaceState(navState(), '', navUrl());
+getNode(0, 1).then(function(r) { load_notes(r); loadMap(r); })
 loadUserPanel();
 
 /* ===== 搜索框事件绑定：实时过滤当前层卡片；ESC 清空；回车不提交 ===== */

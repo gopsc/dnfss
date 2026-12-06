@@ -1,9 +1,11 @@
 #include <iostream>
 #include <cstdlib>
+#include <algorithm>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/json.hpp>
 #include <us/HttpClient.hpp>
+#include <us/RpcClient.hpp>
 #include "main/HttpTask.hh"
 #include "main/pmc_mtd.hh"
 #include "main/subsys_call.hh"
@@ -33,9 +35,12 @@ namespace qing {
 		}
 	}
 
-	void HttpTask::stop() { 
-		this->server->stop();
-		if (this->isRunning())
+	void HttpTask::stop() {
+		if (this->server)
+			this->server->stop();
+		/* 无条件 join：工作线程可能已自行置 STOP（isRunning 为 false），
+		 * 跳过 join 会导致 joinable 线程被析构触发 std::terminate */
+		if (this->th)
 			th->WaitClose();
 	}
 
@@ -156,7 +161,8 @@ namespace process_http_server {
 	 * ca 是 Token 签发与验证的唯一权威（RSA 验签 + is_admin + 过期检查，v0.9.0 起由 gateway 迁至 ca）。
 	 * ca 地址由环境变量 GATEWAY_HOST/GATEWAY_PORT 配置（沿用旧名），默认 127.0.0.1:8443。
 	 * ca 不可用或响应异常一律视为未授权（fail-closed）。 */
-	static bool verify_admin_token(const http::request<http::string_body>& req) {
+	static bool verify_admin_token(const http::request<http::string_body>& req,
+	                               std::string* out_user = nullptr) {
 		try {
 			/* 提取 Token：Authorization 头优先，回退 Cookie */
 			std::string raw;
@@ -196,7 +202,13 @@ namespace process_http_server {
 			auto it_admin = obj.find("is_admin");
 			if (it_success == obj.end() || it_admin == obj.end()) return false;
 			if (!it_success->value().is_bool() || !it_admin->value().is_bool()) return false;
-			return it_success->value().as_bool() && it_admin->value().as_bool();
+			bool ok = it_success->value().as_bool() && it_admin->value().as_bool();
+			if (ok && out_user) {
+				auto it_user = obj.find("user");
+				if (it_user != obj.end() && it_user->value().is_string())
+					*out_user = std::string(it_user->value().as_string().c_str());
+			}
+			return ok;
 		}
 		catch (const std::exception&) {
 			return false;
@@ -215,6 +227,18 @@ namespace process_http_server {
 
 		server.post("/kill", [](const auto& req, const auto& params) {
 			return handleKill(req, params);
+		});
+
+		server.post("/logs", [](const auto& req, const auto& params) {
+			return handleLogs(req, params);
+		});
+
+		server.post("/users", [](const auto& req, const auto& params) {
+			return handleUsers(req, params);
+		});
+
+		server.post("/users/set_active", [](const auto& req, const auto& params) {
+			return handleUserSetActive(req, params);
 		});
 	}
 
@@ -435,6 +459,355 @@ namespace process_http_server {
 			return pmc_mtd::kill(pid);
 		else
 			return subsys_call::send_kill_and_recv_pipe(target, pid) == "OK";
+	}
+
+
+	/* ---- 日志查询（db2 Logs 表，仅管理员） ---- */
+
+	namespace {
+		struct LogsExp {
+			std::string msg;
+			http::status code;
+		};
+
+		/* 请求体取可选字符串字段：缺省/null 返回空串，类型不符或超长拒绝 */
+		std::string logs_get_str(const boost::json::object& body,
+		                         const char* key, size_t maxlen) {
+			auto it = body.find(key);
+			if (it == body.end() || it->value().is_null()) return "";
+			if (!it->value().is_string())
+				throw LogsExp{std::string("参数 ") + key + " 必须是字符串", http::status::bad_request};
+			std::string s(it->value().as_string().c_str());
+			if (s.size() > maxlen)
+				throw LogsExp{std::string("参数 ") + key + " 过长", http::status::bad_request};
+			return s;
+		}
+
+		int64_t logs_get_int(const boost::json::object& body, const char* key,
+		                     int64_t def, int64_t lo, int64_t hi) {
+			auto it = body.find(key);
+			if (it == body.end() || it->value().is_null()) return def;
+			if (!it->value().is_int64())
+				throw LogsExp{std::string("参数 ") + key + " 必须是整数", http::status::bad_request};
+			int64_t v = it->value().as_int64();
+			if (v < lo || v > hi)
+				throw LogsExp{std::string("参数 ") + key + " 超出范围", http::status::bad_request};
+			return v;
+		}
+	}
+
+	http::response<http::string_body> handleLogs(
+		const http::request<http::string_body>& req,
+		const std::unordered_map<std::string, std::string>& params) {
+
+		namespace json = boost::json;
+		http::response<http::string_body> res;
+		res.version(req.version());
+		res.set(http::field::content_type, "application/json");
+
+		/* 管理员认证：调用 ca 验签，未授权直接拒绝 */
+		if (!verify_admin_token(req)) {
+			res.result(http::status::unauthorized);
+			res.body() = buildJsonResponse(false, "Unauthorized: admin token required");
+			res.prepare_payload();
+			return res;
+		}
+
+		try {
+			json::object body;
+			if (!req.body().empty()) {
+				auto jv = json::parse(req.body());
+				if (!jv.is_object())
+					throw LogsExp{"请求体必须是 JSON 对象", http::status::bad_request};
+				body = jv.as_object();
+			}
+
+			std::string service = logs_get_str(body, "service", 64);
+			std::string level   = logs_get_str(body, "level", 16);
+			std::string keyword = logs_get_str(body, "keyword", 128);
+			std::string ts_from = logs_get_str(body, "ts_from", 40);
+			std::string ts_to   = logs_get_str(body, "ts_to", 40);
+			int64_t page      = logs_get_int(body, "page", 1, 1, 1000000);
+			int64_t page_size = logs_get_int(body, "page_size", 20, 1, 100);
+
+			/* db2 LIKE 无 ESCAPE 子句，剔除通配符防注入（关键词按字面子串匹配） */
+			keyword.erase(std::remove_if(keyword.begin(), keyword.end(),
+				[](char c) { return c == '%' || c == '_'; }), keyword.end());
+
+			json::object where;
+			if (!service.empty()) where["service"] = service;
+			if (!level.empty())   where["level"] = level;
+			if (!keyword.empty()) where["message"] = json::object{{"like", "%" + keyword + "%"}};
+			if (!ts_from.empty() || !ts_to.empty()) {
+				json::object range;
+				if (!ts_from.empty()) range["ge"] = ts_from;
+				if (!ts_to.empty())   range["le"] = ts_to;
+				where["ts"] = std::move(range);
+			}
+
+			json::object payload;
+			payload["action"] = "select";
+			payload["table"]  = "Logs";
+			if (!where.empty()) payload["where"] = std::move(where);
+			payload["order_by"] = json::array{json::object{{"column", "id"}, {"desc", true}}};
+			/* 多取 1 条判断有无下一页（db2 无 count action） */
+			payload["limit"]  = page_size + 1;
+			payload["offset"] = (page - 1) * page_size;
+
+			std::string db_host = "127.0.0.1";
+			int db_port = 8005;
+			if (const char* h = std::getenv("DB_HOST")) db_host = h;
+			if (const char* p = std::getenv("DB_PORT")) {
+				int v = std::atoi(p);
+				if (v > 0) db_port = v;
+			}
+
+			pmc::net::RpcClient rpc(db_host, db_port, "core-logs", 5.0);
+			json::value data = rpc.call("execute", payload);
+			if (!data.is_array())
+				throw LogsExp{"日志查询响应异常", http::status::bad_gateway};
+
+			auto& arr = data.as_array();
+			bool has_next = static_cast<int64_t>(arr.size()) > page_size;
+			if (has_next) arr.resize(static_cast<size_t>(page_size));
+
+			json::object d;
+			d["items"]     = std::move(data);
+			d["page"]      = page;
+			d["page_size"] = page_size;
+			d["has_next"]  = has_next;
+			json::object out;
+			out["success"] = true;
+			out["message"] = "ok";
+			out["data"]    = std::move(d);
+
+			res.result(http::status::ok);
+			res.body() = json::serialize(out);
+		}
+		catch (const LogsExp& e) {
+			res.result(e.code);
+			res.body() = buildJsonResponse(false, e.msg);
+		}
+		catch (const std::exception&) {
+			/* 脱敏：不透传 db2/网络异常细节 */
+			res.result(http::status::bad_gateway);
+			res.body() = buildJsonResponse(false, "日志服务暂时不可用");
+		}
+
+		res.prepare_payload();
+		return res;
+	}
+
+
+	/* ---- 用户管理（db2 Users 表，仅管理员） ---- */
+
+	http::response<http::string_body> handleUsers(
+		const http::request<http::string_body>& req,
+		const std::unordered_map<std::string, std::string>& params) {
+
+		namespace json = boost::json;
+		http::response<http::string_body> res;
+		res.version(req.version());
+		res.set(http::field::content_type, "application/json");
+
+		if (!verify_admin_token(req)) {
+			res.result(http::status::unauthorized);
+			res.body() = buildJsonResponse(false, "Unauthorized: admin token required");
+			res.prepare_payload();
+			return res;
+		}
+
+		try {
+			json::object body;
+			if (!req.body().empty()) {
+				auto jv = json::parse(req.body());
+				if (!jv.is_object())
+					throw LogsExp{"请求体必须是 JSON 对象", http::status::bad_request};
+				body = jv.as_object();
+			}
+
+			std::string keyword = logs_get_str(body, "keyword", 64);
+			std::string status  = logs_get_str(body, "status", 16);
+			int64_t page      = logs_get_int(body, "page", 1, 1, 1000000);
+			int64_t page_size = logs_get_int(body, "page_size", 20, 1, 100);
+
+			if (!status.empty() && status != "active" && status != "disabled")
+				throw LogsExp{"参数 status 只能是 active 或 disabled", http::status::bad_request};
+
+			/* db2 LIKE 无 ESCAPE 子句，剔除通配符防注入 */
+			keyword.erase(std::remove_if(keyword.begin(), keyword.end(),
+				[](char c) { return c == '%' || c == '_'; }), keyword.end());
+
+			json::object where;
+			if (!keyword.empty()) where["username"] = json::object{{"like", "%" + keyword + "%"}};
+			if (status == "active")   where["is_active"] = 1;
+			if (status == "disabled") where["is_active"] = 0;
+
+			json::object payload;
+			payload["action"] = "select";
+			payload["table"]  = "Users";
+			/* 列投影：password_hash 绝不离开数据库 */
+			payload["columns"] = json::array{
+				"id", "username", "create_at", "last_login", "is_active", "is_admin"};
+			if (!where.empty()) payload["where"] = std::move(where);
+			payload["order_by"] = json::array{json::object{{"column", "id"}, {"desc", true}}};
+			/* 多取 1 条判断有无下一页（db2 无 count action） */
+			payload["limit"]  = page_size + 1;
+			payload["offset"] = (page - 1) * page_size;
+
+			std::string db_host = "127.0.0.1";
+			int db_port = 8005;
+			if (const char* h = std::getenv("DB_HOST")) db_host = h;
+			if (const char* p = std::getenv("DB_PORT")) {
+				int v = std::atoi(p);
+				if (v > 0) db_port = v;
+			}
+
+			pmc::net::RpcClient rpc(db_host, db_port, "core-users", 5.0);
+			json::value data = rpc.call("execute", payload);
+			if (!data.is_array())
+				throw LogsExp{"用户查询响应异常", http::status::bad_gateway};
+
+			auto& arr = data.as_array();
+			bool has_next = static_cast<int64_t>(arr.size()) > page_size;
+			if (has_next) arr.resize(static_cast<size_t>(page_size));
+
+			json::object d;
+			d["items"]     = std::move(data);
+			d["page"]      = page;
+			d["page_size"] = page_size;
+			d["has_next"]  = has_next;
+			json::object out;
+			out["success"] = true;
+			out["message"] = "ok";
+			out["data"]    = std::move(d);
+
+			res.result(http::status::ok);
+			res.body() = json::serialize(out);
+		}
+		catch (const LogsExp& e) {
+			res.result(e.code);
+			res.body() = buildJsonResponse(false, e.msg);
+		}
+		catch (const std::exception&) {
+			res.result(http::status::bad_gateway);
+			res.body() = buildJsonResponse(false, "用户服务暂时不可用");
+		}
+
+		res.prepare_payload();
+		return res;
+	}
+
+	http::response<http::string_body> handleUserSetActive(
+		const http::request<http::string_body>& req,
+		const std::unordered_map<std::string, std::string>& params) {
+
+		namespace json = boost::json;
+		http::response<http::string_body> res;
+		res.version(req.version());
+		res.set(http::field::content_type, "application/json");
+
+		std::string admin_user;
+		if (!verify_admin_token(req, &admin_user)) {
+			res.result(http::status::unauthorized);
+			res.body() = buildJsonResponse(false, "Unauthorized: admin token required");
+			res.prepare_payload();
+			return res;
+		}
+
+		try {
+			if (req.body().empty())
+				throw LogsExp{"请求体必须是 JSON 对象", http::status::bad_request};
+			auto jv = json::parse(req.body());
+			if (!jv.is_object())
+				throw LogsExp{"请求体必须是 JSON 对象", http::status::bad_request};
+			json::object& body = jv.as_object();
+
+			auto it_id = body.find("id");
+			if (it_id == body.end() || !it_id->value().is_int64())
+				throw LogsExp{"参数 id 必须是整数", http::status::bad_request};
+			int64_t id = it_id->value().as_int64();
+			if (id < 1)
+				throw LogsExp{"参数 id 超出范围", http::status::bad_request};
+
+			auto it_a = body.find("is_active");
+			if (it_a == body.end())
+				throw LogsExp{"参数 is_active 必填", http::status::bad_request};
+			bool active;
+			if (it_a->value().is_bool())
+				active = it_a->value().as_bool();
+			else if (it_a->value().is_int64() &&
+			         (it_a->value().as_int64() == 0 || it_a->value().as_int64() == 1))
+				active = it_a->value().as_int64() == 1;
+			else
+				throw LogsExp{"参数 is_active 必须是布尔或 0/1", http::status::bad_request};
+
+			std::string db_host = "127.0.0.1";
+			int db_port = 8005;
+			if (const char* h = std::getenv("DB_HOST")) db_host = h;
+			if (const char* p = std::getenv("DB_PORT")) {
+				int v = std::atoi(p);
+				if (v > 0) db_port = v;
+			}
+			pmc::net::RpcClient rpc(db_host, db_port, "core-users", 5.0);
+
+			/* 先取目标用户名：存在性检查 + 禁止停用自己 */
+			json::object q;
+			q["action"]  = "select";
+			q["table"]   = "Users";
+			q["columns"] = json::array{"username"};
+			q["where"]   = json::object{{"id", id}};
+			json::value qr = rpc.call("execute", q);
+			if (!qr.is_array() || qr.as_array().empty())
+				throw LogsExp{"用户不存在", http::status::not_found};
+			auto& row = qr.as_array()[0].as_object();
+			std::string username(row.at("username").as_string().c_str());
+
+			if (!active && !admin_user.empty() && username == admin_user)
+				throw LogsExp{"不能停用自己的账号", http::status::forbidden};
+
+			json::object u;
+			u["action"] = "update";
+			u["table"]  = "Users";
+			u["values"] = json::object{{"is_active", active ? 1 : 0}};
+			u["where"]  = json::object{{"id", id}};
+			json::value ur = rpc.call("execute", u);
+			int64_t rowcount = 0;
+			if (ur.is_array() && !ur.as_array().empty()) {
+				auto& rc = ur.as_array()[0].as_object();
+				auto it_rc = rc.find("rowcount");
+				if (it_rc != rc.end() && it_rc->value().is_int64())
+					rowcount = it_rc->value().as_int64();
+			}
+			if (rowcount < 1)
+				throw LogsExp{"用户不存在", http::status::not_found};
+
+			std::cout << "[users] 管理员 " << admin_user
+			          << (active ? " 启用" : " 停用") << " 用户 " << username
+			          << " (id=" << id << ")" << std::endl;
+
+			json::object d;
+			d["id"]        = id;
+			d["is_active"] = active;
+			json::object out;
+			out["success"] = true;
+			out["message"] = "ok";
+			out["data"]    = std::move(d);
+
+			res.result(http::status::ok);
+			res.body() = json::serialize(out);
+		}
+		catch (const LogsExp& e) {
+			res.result(e.code);
+			res.body() = buildJsonResponse(false, e.msg);
+		}
+		catch (const std::exception&) {
+			res.result(http::status::bad_gateway);
+			res.body() = buildJsonResponse(false, "用户服务暂时不可用");
+		}
+
+		res.prepare_payload();
+		return res;
 	}
 
 

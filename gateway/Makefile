@@ -2,9 +2,13 @@ VERSION := 0.9.0
 APP_NAME := gateway
 INSTL_DIR := /usr/local/bin
 CPP := g++
-INCS := -I inc/ -I ../libmsg/inc
-MY_LIBS := -L/usr/lib -L../libmsg/build -lus_http -lus_httpclient -lus_crypt -lus_msg -lus_logc
-LIBS := -pthread -lcurl -lssl -lz -lcrypto -lboost_json -lboost_program_options -Wl,-rpath,$(shell cd ../libmsg/build && pwd)
+INCS := -I inc/ -I ../libhttp/inc -I ../libmsg/inc -I ../libcrypt/inc -I ../liblogc/inc
+MY_LIBS := -L../libhttp/build -L../libmsg/build -L../libcrypt/build -L../liblogc/build -lus_http -lus_httpclient -lus_crypt -lus_msg -lus_logc
+LIBS := -pthread -lcurl -lssl -lz -lcrypto -lboost_json -lboost_program_options \
+        -Wl,-rpath,$(shell cd ../libhttp/build && pwd) \
+        -Wl,-rpath,$(shell cd ../libmsg/build && pwd) \
+        -Wl,-rpath,$(shell cd ../libcrypt/build && pwd) \
+        -Wl,-rpath,$(shell cd ../liblogc/build && pwd)
 CPPFLAGS := --std=c++20 -pipe -pthread # -Wall -Werror
 BUILD_DIR = build
 $(shell mkdir -p $(BUILD_DIR))

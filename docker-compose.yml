@@ -32,6 +32,10 @@ services:
       - LISTEN_PORT=8005
       - DATABASE_URL=sqlite:////app/data/database.db
       - WORKERS=4
+      - CONFS_HOST=host.docker.internal
+      - CONFS_PORT=8010
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; s=socket.socket(); s.settimeout(2); s.connect(('localhost', 8005)); s.close()"]
       interval: 15s
@@ -72,7 +76,7 @@ services:
   dnfs:
     build:
       context: .
-      dockerfile: dnfs/Dockerfile
+      dockerfile: dnfs2/Dockerfile
     container_name: micro-dnfs
     restart: unless-stopped
     ports:

@@ -46,7 +46,8 @@ fsys :9200 (libhttp 异步多线程 + CORS)
 
 | 路径 | 说明 |
 |------|------|
-| `POST /get_notes` | 获取树状笔记列表（代理至 dnfs2:8006） |
+| `POST /get_notes` | 获取树状笔记元数据列表（代理至 dnfs2:8006，不含 content） |
+| `POST /get_note_content` | 获取单节点内容（代理至 dnfs2:8006） |
 | `POST /add_note` | 新增笔记（代理至 dnfs2:8006） |
 | `POST /delete_note` | 删除笔记（代理至 dnfs2:8006） |
 | `POST /update_note` | 更新笔记（代理至 dnfs2:8006） |

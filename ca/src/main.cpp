@@ -225,8 +225,63 @@ public:
         return info.count <= max_attempts;
     }
 
+    /* 限流命中后距离窗口重置的剩余秒数（用于 Retry-After） */
+    int retry_after(const std::string& ip, int window_seconds) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto it = attempts.find(ip);
+        if (it == attempts.end()) return 1;
+        auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - it->second.first_attempt).count();
+        int remain = window_seconds - static_cast<int>(elapsed);
+        return remain > 0 ? remain : 1;
+    }
+
 private:
     std::unordered_map<std::string, AttemptInfo> attempts;
+    std::mutex mtx;
+};
+
+//////////////////////////////////
+// Account Lockout (in-memory)
+// 账户级登录失败锁定：密码校验失败后锁定该账号一段时间，
+// 锁定期内的尝试直接拒绝（不续期、不查库不验密码）。
+//////////////////////////////////
+class AccountLockout {
+public:
+    bool is_locked(const std::string& user, int& remain_seconds) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto it = locks.find(user);
+        if (it == locks.end()) return false;
+        auto now = std::chrono::steady_clock::now();
+        if (now >= it->second) {
+            locks.erase(it);
+            return false;
+        }
+        auto remain = std::chrono::duration_cast<std::chrono::seconds>(it->second - now).count();
+        remain_seconds = remain > 0 ? static_cast<int>(remain) : 1;
+        return true;
+    }
+
+    void record_failure(const std::string& user, int lock_seconds = 60) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto now = std::chrono::steady_clock::now();
+        locks[user] = now + std::chrono::seconds(lock_seconds);
+
+        if (locks.size() > 10000) {
+            for (auto it = locks.begin(); it != locks.end(); ) {
+                if (now >= it->second) it = locks.erase(it);
+                else ++it;
+            }
+        }
+    }
+
+    void clear(const std::string& user) {
+        std::lock_guard<std::mutex> lock(mtx);
+        locks.erase(user);
+    }
+
+private:
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> locks;
     std::mutex mtx;
 };
 
@@ -424,6 +479,7 @@ static std::string		_INSTANCE = "ca";		// --instance，注册中心用
 static std::string		_LOG_LEVEL = "info";		// --log-level，debug|info|warn|error
 //static std::unique_ptr<Sqlite3>			_SQLDB;
 static RateLimiter				_LOGIN_RATE;
+static AccountLockout			_LOGIN_LOCKOUT;		// 账户级登录失败锁定（失败后 60s）
 static RateLimiter				_REGISTER_RATE;
 static RateLimiter				_EMAIL_CODE_RATE;	// 发送邮箱验证码 IP 级限流
 static RateLimiter				_REFRESH_TOKEN_RATE;	// Token 刷新限流
@@ -1282,7 +1338,9 @@ catch (const HttpException& e) {
 	json::value jv_r = {
 		{"success", false},
 		/* 客户端只给纯消息（e.message()）；e.what() 的 [Http][Error NNNN] 内部前缀
-		 * 仅保留在服务端 stderr/集中日志，不外泄（审计 A8） */
+		 * 仅保留在服务端 stderr/集中日志，不外泄（审计 A8）。
+		 * code 供前端做稳定的错误码→中文文案映射 */
+		{"code", e.code()},
 		{"message", e.message()}
 	};
 	res.set(http::field::content_type, "application/json");
@@ -1356,16 +1414,39 @@ http::response<http::string_body> handleLogin(
 		THROW_EX_CUSTOM(HttpException, 2002, "Bad_Request", 400, "/login");
 	}
 
-	// CAPTCHA verification 验证码（对接 captcha pymsg 服务，图形码 Token 一次性消费）
+	/* 账户级失败锁定：上次密码校验失败后 60s 内拒绝该账号的登录尝试
+	 * （不查库不验密码、不续期；用户不存在同样计入，行为统一防枚举） */
+	{
+		int wait = 0;
+		if (_LOGIN_LOCKOUT.is_locked(username, wait)) {
+			logs().warning("ca", "登录账户锁定命中", std::nullopt,
+				json::serialize(json::value{{"ip", client_ip}, {"username", username}, {"retry_after", wait}}));
+			res.result(http::status::too_many_requests);
+			res.set(http::field::content_type, "application/json");
+			res.set("Retry-After", std::to_string(wait));
+			res.body() = json::serialize(json::value{
+				{"success", false},
+				{"code", 2104},
+				{"message", "Account temporarily locked due to failed login. Please try again later."},
+				{"retry_after", wait}
+			});
+			res.prepare_payload();
+			return res;
+		}
+	}
+
+	// CAPTCHA 可选：同时提供 captcha_token/captcha_answer 才校验（错误仍拒绝），
+	// 缺省跳过——登录防暴力破解改由账户级失败锁定承担（注册/重置发码仍强制 CAPTCHA）
 	auto captcha_it = obj.find("captcha_token");
 	auto captcha_ans_it = obj.find("captcha_answer");
-	if (captcha_it == obj.end() || captcha_ans_it == obj.end())
-		THROW_EX_CUSTOM(HttpException, 2002, "Bad_Request", 400, "/login");
-	std::string ct = std::string(captcha_it->value().as_string());
-	std::string ca = std::string(captcha_ans_it->value().as_string());
-	if (!verify_captcha_remote(ct, ca)) THROW_EX_CUSTOM(HttpException, 2201, "Invalid CAPTCHA", 400, "/login");
+	if (captcha_it != obj.end() && captcha_ans_it != obj.end()) {
+		std::string ct = std::string(captcha_it->value().as_string());
+		std::string ca = std::string(captcha_ans_it->value().as_string());
+		if (!verify_captcha_remote(ct, ca)) THROW_EX_CUSTOM(HttpException, 2201, "Invalid CAPTCHA", 400, "/login");
+	}
 
 	std::string stored_hash = "";
+	bool account_active = true;
 	{
 		// Fetch stored hash - support both PBKDF2 and legacy SHA256
 		//std::string sql = "SELECT password_hash FROM Users WHERE email=?;";
@@ -1395,6 +1476,13 @@ http::response<http::string_body> handleLogin(
 		if (!obj_rd.empty()) {
 			auto obj_ru = obj_rd.at(0).as_object();
 			stored_hash = obj_ru.at("password_hash").as_string();
+			auto it_a = obj_ru.find("is_active");
+			if (it_a != obj_ru.end()) {
+				if (it_a->value().is_int64())
+					account_active = it_a->value().as_int64() != 0;
+				else if (it_a->value().is_bool())
+					account_active = it_a->value().as_bool();
+			}
 		}
 	}
 
@@ -1429,7 +1517,15 @@ http::response<http::string_body> handleLogin(
 		PBKDF2Hasher::verify_password(password, dummy_hash);
 	}
 
-	if (!auth_ok) THROW_EX_CUSTOM(HttpException, 2101, "Invalid Username or Password", 401, "/login");
+	if (!auth_ok) {
+		_LOGIN_LOCKOUT.record_failure(username);
+		THROW_EX_CUSTOM(HttpException, 2101, "Invalid Username or Password", 401, "/login");
+	}
+
+	/* 停用账号拒绝登录（密码验证通过后才检查，避免泄露账号存在性） */
+	if (!account_active) THROW_EX_CUSTOM(HttpException, 2103, "Account has been disabled", 403, "/login");
+
+	_LOGIN_LOCKOUT.clear(username);
 
 	// Update last_login
 	//std::string sql_update = "UPDATE Users SET last_login=datetime('now','localtime') WHERE email=?;";
@@ -1491,11 +1587,13 @@ http::response<http::string_body> handleLogin(
 	};
 	res.set("Connection", "close");
 
-	/* 签发 HttpOnly Cookie（防 XSS 窃取 Token；JS 不再经手 Token） */
+	/* 签发 HttpOnly Cookie（防 XSS 窃取 Token；JS 不再经手 Token）
+	 * Max-Age 取 keep_time × 宽限期倍数：Cookie 须比 Token 活得久，
+	 * Token 过期后浏览器仍携带 Cookie，/refresh_token 才能在宽限期内换发 */
 	{
 		std::string ck = "q4_token=" + token +
 			"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" +
-			std::to_string(_TOKEN_KEEP_TIME);
+			std::to_string(_TOKEN_KEEP_TIME * _TOKEN_REFRESH_GRACE_MULTIPLIER);
 		res.set("Set-Cookie", ck);
 	}
 
@@ -1704,7 +1802,11 @@ http::response<http::string_body> handleRefreshToken(
 			THROW_EX_CUSTOM(HttpException, 4002, "Invalid token format", 400, "/refresh_token");
 		}
 		auto _PUBL = MyRSA::Public_Key::from_pem(_KEYGEN->get_public_key_pem());
-		if (!_PUBL.Verify(auth, sign))
+		// Verify 对非法签名格式（如奇数长度 hex）会抛异常，与 verify_token 同口径捕获按 401 处理
+		bool sig_ok = false;
+		try { sig_ok = _PUBL.Verify(auth, sign); }
+		catch (const std::exception&) { sig_ok = false; }
+		if (!sig_ok)
 			THROW_EX_CUSTOM(HttpException, 4003, "Invalid token signature", 401, "/refresh_token");
 		json::value jv_t;
 		try { jv_t = json::parse(auth); }
@@ -1748,6 +1850,35 @@ http::response<http::string_body> handleRefreshToken(
 		THROW_EX_CUSTOM(HttpException, 4003, "Token has been revoked. Please re-login.",
 			401, "/refresh_token");
 
+	/* 停用账号禁止刷新，否则封禁后仍可持续续期（db 异常时 fail-closed） */
+	{
+		json::value jv_q = {
+			{"action", "select"},
+			{"table", "Users"},
+			{"columns", json::array{"is_active"}},
+			{"where", json::object{{"username", username}}}
+		};
+		auto jv_r = DbC::call_msg(jv_q);
+		auto& obj_r = jv_r.as_object();
+		if (!obj_r["success"].as_bool())
+			THROW_EX_CUSTOM(HttpException, 4008, "Refresh failed, please try again later",
+				500, "/refresh_token");
+		auto& rows = obj_r.at("data").as_array();
+		if (rows.empty())
+			THROW_EX_CUSTOM(HttpException, 4003, "Account no longer exists. Please re-login.",
+				401, "/refresh_token");
+		auto& row = rows[0].as_object();
+		auto it_a = row.find("is_active");
+		bool active = true;
+		if (it_a != row.end()) {
+			if (it_a->value().is_int64()) active = it_a->value().as_int64() != 0;
+			else if (it_a->value().is_bool()) active = it_a->value().as_bool();
+		}
+		if (!active)
+			THROW_EX_CUSTOM(HttpException, 4007, "Account has been disabled",
+				403, "/refresh_token");
+	}
+
 	/* 刷新次数检查 */
 	if (refresh_count >= max_refresh)
 		THROW_EX_CUSTOM(HttpException, 4005, "Refresh limit exceeded. Please re-login.",
@@ -1788,11 +1919,11 @@ http::response<http::string_body> handleRefreshToken(
 	std::string new_sign = _PRIV.Sign(new_data);
 	std::string new_token = new_auth + "_" + new_sign;
 
-	/* Set-Cookie */
+	/* Set-Cookie（Max-Age 与登录同口径：keep_time × 宽限期倍数，保证宽限期内 Cookie 仍在） */
 	{
 		std::string ck = "q4_token=" + new_token +
 			"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" +
-			std::to_string(keep_time);
+			std::to_string(keep_time * _TOKEN_REFRESH_GRACE_MULTIPLIER);
 		res.set("Set-Cookie", ck);
 	}
 
@@ -1895,14 +2026,10 @@ http::response<http::string_body> handleRegister(
 	http::response<http::string_body> res;
 	res.version(req.version());
 
-	// IP rate limit check
 	std::string client_ip = "direct";
 	auto it_host = req.base().find("X-Forwarded-For");
 	if (it_host != req.base().end())
 		client_ip = std::string(it_host->value());
-	if (!_REGISTER_RATE.check_and_record(client_ip, 3, 600))
-		THROW_EX_CUSTOM(HttpException, 3001, "Too many registration attempts. Please try again later.",
-			429, "/register");
 
 	// parse the req body
 	json::value jv;
@@ -1942,6 +2069,25 @@ http::response<http::string_body> handleRegister(
 		std::string ca = std::string(captcha_ans_it->value().as_string());
 		if (!verify_captcha_remote(ct, ca))
 			THROW_EX_CUSTOM(HttpException, 2201, "Invalid CAPTCHA", 400, "/register");
+	}
+
+	// 限流只计通过本地校验（密码/邮箱格式/图形验证码）的请求：弱密码、验证码输错等
+	// 诚实失误不消耗额度；邮箱验证码爆破与写库尝试仍受限（5 次/10 分钟/IP）
+	if (!_REGISTER_RATE.check_and_record(client_ip, 5, 600)) {
+		int wait = _REGISTER_RATE.retry_after(client_ip, 600);
+		logs().warning("ca", "注册限流命中", std::nullopt,
+			json::serialize(json::value{{"ip", client_ip}, {"retry_after", wait}}));
+		res.result(http::status::too_many_requests);
+		res.set(http::field::content_type, "application/json");
+		res.set("Retry-After", std::to_string(wait));
+		res.body() = json::serialize(json::value{
+			{"success", false},
+			{"code", 3001},
+			{"message", "Too many registration attempts. Please try again later."},
+			{"retry_after", wait}
+		});
+		res.prepare_payload();
+		return res;
 	}
 
 	// 邮箱验证码校验（smtp 服务，一次性消费；须放在所有本地校验通过之后、写库之前）
@@ -2495,27 +2641,33 @@ std::string get_cookie_value(const std::string& cookie_header, const std::string
 bool is_safe_target(const std::string& target) {
 	// 请求路径安全性校验（P1-1）
 	// 防御目标：路径遍历、协议注入、空字节、非绝对路径形式
+	// 仅校验 '?' 前的路径段：查询串是 opaque 数据，下游（fsys 静态 / dnfs2 / core）
+	// 均按路径路由、查询串单独解析；若连查询串一起拒编码字符，会误杀
+	// ?redirect=%2F... 等合法参数（编码斜杠在 query 中不构成遍历）
 
 	if (target.empty()) return false;
 
+	const std::string path = target.substr(0, target.find('?'));
+	if (path.empty()) return false;
+
 	// 必须以 '/' 开头（拒绝 "http://evil.com/..." 等绝对 URI 形式）
-	if (target[0] != '/') return false;
+	if (path[0] != '/') return false;
 
 	// 拒绝空字节（防止截断绕过）
-	if (target.find('\0') != std::string::npos) return false;
+	if (path.find('\0') != std::string::npos) return false;
 
 	// 拒绝路径遍历：明文 ".."
-	if (target.find("..") != std::string::npos) return false;
+	if (path.find("..") != std::string::npos) return false;
 
 	// 拒绝路径遍历：URL 编码形式（%2e / %2E，含 %2f / %5c 的编码变体）
-	std::string lower_target;
-	lower_target.reserve(target.size());
-	for (char c : target) {
-		lower_target.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+	std::string lower_path;
+	lower_path.reserve(path.size());
+	for (char c : path) {
+		lower_path.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
 	}
-	if (lower_target.find("%2e") != std::string::npos) return false;
-	if (lower_target.find("%2f") != std::string::npos) return false;
-	if (lower_target.find("%5c") != std::string::npos) return false;
+	if (lower_path.find("%2e") != std::string::npos) return false;
+	if (lower_path.find("%2f") != std::string::npos) return false;
+	if (lower_path.find("%5c") != std::string::npos) return false;
 
 	return true;
 }

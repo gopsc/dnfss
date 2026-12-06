@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS Users (
     password_hash TEXT NOT NULL,
     create_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
     last_login    DATETIME,
-    is_active     BOOLEAN DEFAULT 1
+    is_active     BOOLEAN DEFAULT 1,
+    is_admin      BOOLEAN NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS Notes (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,

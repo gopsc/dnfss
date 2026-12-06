@@ -5,7 +5,8 @@ dnfs 黑盒用户模拟测试 — 创建笔记 → 查询 → 更新 → 删除�
   已登录用户携带 Bearer Token:
   1. 创建根节点笔记（内容经 ai_review 审核）
   2. 创建子节点笔记
-  3. 查询节点列表
+  3. 查询节点列表（元数据化：不含 content，含 sp_type）
+  3b. 单节点内容接口 get_note_content（内容一致/匿名公开读/400/404）
   4. 更新笔记标题和内容
   5. 删除叶子节点（无子节点）
   6. 删除非空节点（应拒绝）
@@ -134,7 +135,7 @@ def run(url: str = None):
     )
 
     # ------------------------------------------------------------------
-    # 场景 4: 查询根节点下的笔记列表
+    # 场景 4: 查询根节点下的笔记列表（元数据化：不含 content，含 sp_type）
     # ------------------------------------------------------------------
     status, body, _ = http_post(f"{du}/get_notes", {"pid": 0})
     assert_eq(status, 200, "查询笔记-根节点 (200)", c)
@@ -143,6 +144,15 @@ def run(url: str = None):
         isinstance(notes, list),
         "查询笔记-返回列表", c,
     )
+    if isinstance(notes, list) and notes:
+        assert_true(
+            all("content" not in n for n in notes),
+            "查询笔记-列表项不含content", c,
+        )
+        assert_true(
+            all("sp_type" in n for n in notes),
+            "查询笔记-列表项含sp_type", c,
+        )
 
     # ------------------------------------------------------------------
     # 场景 5: 创建子节点笔记
@@ -170,6 +180,46 @@ def run(url: str = None):
             "创建笔记-子节点", c,
             f"status={status} body={body[:150]}",
         )
+
+    # ------------------------------------------------------------------
+    # 场景 5b: 单节点内容接口 get_note_content
+    # ------------------------------------------------------------------
+    if child_note_id:
+        # 携带 Token 取回内容，与创建时一致
+        status, body, _ = http_post(f"{du}/get_note_content", {
+            "id": child_note_id,
+        }, headers=auth_headers)
+        data = try_parse_json(body)
+        assert_true(
+            status == 200 and data is not None
+            and data.get("id") == child_note_id
+            and data.get("content") == note_content,
+            "内容接口-取回创建内容一致", c,
+            f"status={status} body={body[:150]}",
+        )
+
+        # 无 Token 读公开节点（默认 is_public=1）
+        status, body, _ = http_post(f"{du}/get_note_content", {
+            "id": child_note_id,
+        })
+        data = try_parse_json(body)
+        assert_true(
+            status == 200 and data is not None and data.get("content") == note_content,
+            "内容接口-匿名读公开节点 (200)", c,
+            f"status={status} body={body[:150]}",
+        )
+
+    # 非法 id → 400
+    status, body, _ = http_post(f"{du}/get_note_content", {"id": 0}, headers=auth_headers)
+    assert_eq(status, 400, "内容接口-非法id (400)", c)
+
+    # 缺少 id → 400
+    status, body, _ = http_post(f"{du}/get_note_content", {}, headers=auth_headers)
+    assert_eq(status, 400, "内容接口-缺少id (400)", c)
+
+    # 不存在的节点 → 404
+    status, body, _ = http_post(f"{du}/get_note_content", {"id": 999999999}, headers=auth_headers)
+    assert_eq(status, 404, "内容接口-不存在节点 (404)", c)
 
     # ------------------------------------------------------------------
     # 场景 6: 删除非空节点 — 应拒绝（有子节点）

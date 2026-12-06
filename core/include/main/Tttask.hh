@@ -25,7 +25,8 @@ void start() override;
  * TODO: 研究一下要不要释放一些资源
  * TODO: 增加超时  */
 void stop() override {
-    if (this->isRunning())
+    /* 无条件 join：工作线程可能已自行置 STOP，跳过 join 会触发 std::terminate */
+    if (th)
         th->WaitClose();
 }
 
